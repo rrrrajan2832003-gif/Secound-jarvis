@@ -20,6 +20,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         runtime.refreshCapabilities()
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        runtime.setAppInForeground(inForeground)
+    }
+
     fun selectVoice(voice: AssistantVoice) {
         runtime.selectVoice(voice)
     }
@@ -40,12 +44,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         runtime.clearApiKey()
     }
 
-    fun startVoiceSession(micGranted: Boolean, initialPrompt: String? = null) {
+    fun startVoiceSession(
+        micGranted: Boolean,
+        openConsole: Boolean = false,
+        initialPrompt: String? = null
+    ) {
         runtime.startVoiceSession(
             micGranted = micGranted,
-            openConsole = true,
-            initialPrompt = initialPrompt
+            openConsole = openConsole,
+            initialPrompt = initialPrompt,
+            backgroundTriggered = false
         )
+    }
+
+    fun triggerBriefing(micGranted: Boolean) {
+        runtime.triggerBriefing(micGranted)
+    }
+
+    fun openFullConsole() {
+        runtime.openConsole()
     }
 
     fun enableMicrophoneMidSession() {
@@ -60,20 +77,35 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         runtime.sendTypedCommand(text)
     }
 
-    fun endVoiceSession() {
-        runtime.endVoiceSession(closeConsole = true)
+    fun endVoiceSession(closeConsole: Boolean = true) {
+        runtime.endVoiceSession(closeConsole = closeConsole)
     }
 
-    fun startFloatingOverlay() {
-        val ctx = getApplication<Application>()
-        if (Settings.canDrawOverlays(ctx)) {
-            FloatingMicService.start(ctx)
+    fun setWakeWordEnabled(enabled: Boolean) {
+        runtime.setWakeWordEnabled(enabled)
+        syncBackgroundService()
+    }
+
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        runtime.setFloatingOrbEnabled(enabled)
+        syncBackgroundService()
+    }
+
+    fun syncBackgroundServiceIfNeeded() {
+        val state = uiState.value
+        if (state.isWakeWordEnabled || state.isFloatingOrbEnabled) {
+            val ctx = getApplication<Application>()
+            if (state.capabilities.hasMic) {
+                FloatingMicService.start(ctx)
+            }
         }
     }
 
-    fun stopFloatingOverlay() {
+    private fun syncBackgroundService() {
         val ctx = getApplication<Application>()
-        FloatingMicService.stop(ctx)
+        val state = uiState.value
+        val shouldRun = state.isWakeWordEnabled || state.isFloatingOrbEnabled
+        FloatingMicService.syncService(ctx, shouldRun)
     }
 
     fun openOverlaySettings() {

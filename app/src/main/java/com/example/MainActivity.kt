@@ -2,11 +2,13 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -21,9 +23,12 @@ import com.example.ui.theme.JarvisTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
-            JarvisTheme {
+            JarvisTheme(darkTheme = true) {
                 JarvisApp()
             }
         }
@@ -35,10 +40,21 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    LaunchedEffect(Unit) {
+        viewModel.syncBackgroundServiceIfNeeded()
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshCapabilities()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setAppInForeground(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setAppInForeground(true)
+                    viewModel.refreshCapabilities()
+                    viewModel.syncBackgroundServiceIfNeeded()
+                }
+                Lifecycle.Event.ON_STOP -> viewModel.setAppInForeground(false)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -55,16 +71,21 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
                 onToggleMute = viewModel::toggleMute,
                 onEnableMicMidSession = viewModel::enableMicrophoneMidSession,
                 onSendTypedCommand = viewModel::sendTypedCommand,
-                onRetryConnection = { viewModel.startVoiceSession(uiState.capabilities.hasMic) },
-                onEndSession = viewModel::endVoiceSession
+                onRetryConnection = { viewModel.startVoiceSession(uiState.capabilities.hasMic, openConsole = true) },
+                onEndSession = { viewModel.endVoiceSession(closeConsole = true) }
             )
         } else {
             HomeScreen(
                 uiState = uiState,
                 onSelectVoice = viewModel::selectVoice,
                 onStartVoice = viewModel::startVoiceSession,
-                onStartOverlay = viewModel::startFloatingOverlay,
-                onStopOverlay = viewModel::stopFloatingOverlay,
+                onToggleMute = viewModel::toggleMute,
+                onSendTypedCommand = viewModel::sendTypedCommand,
+                onTriggerBriefing = viewModel::triggerBriefing,
+                onStandby = { viewModel.endVoiceSession(closeConsole = false) },
+                onOpenConsole = viewModel::openFullConsole,
+                onSetWakeWordEnabled = viewModel::setWakeWordEnabled,
+                onSetFloatingOrbEnabled = viewModel::setFloatingOrbEnabled,
                 onOpenOverlaySettings = viewModel::openOverlaySettings,
                 onOpenWriteSettings = viewModel::openWriteSettings,
                 onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,

@@ -6,8 +6,8 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,35 +32,47 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PhoneInTalk
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,10 +81,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -89,16 +98,36 @@ import com.example.ai.ApiKeySource
 import com.example.model.AssistantVoice
 import com.example.model.CapabilityStatus
 import com.example.model.JarvisPresets
+import com.example.model.QuickCommandSample
 import com.example.model.ToolActionLog
+import com.example.model.VoiceSessionState
 import com.example.runtime.JarvisUiState
+import com.example.ui.components.ArcReactorEmblem
+import com.example.ui.components.HudLiveSubtitlesPanel
+import com.example.ui.components.HudSystemStatusBar
+import com.example.ui.components.JarvisCircularHudRing
+import com.example.ui.theme.HudAmber
+import com.example.ui.theme.HudCyan
+import com.example.ui.theme.HudDeepNavy
+import com.example.ui.theme.HudElectricBlue
+import com.example.ui.theme.HudError
+import com.example.ui.theme.HudMintTeal
+import com.example.ui.theme.HudPanelNavy
+import com.example.ui.theme.HudVoidBlack
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     uiState: JarvisUiState,
     onSelectVoice: (AssistantVoice) -> Unit,
-    onStartVoice: (micGranted: Boolean, initialPrompt: String?) -> Unit,
-    onStartOverlay: () -> Unit,
-    onStopOverlay: () -> Unit,
+    onStartVoice: (micGranted: Boolean, openConsole: Boolean, initialPrompt: String?) -> Unit,
+    onToggleMute: () -> Unit,
+    onSendTypedCommand: (String) -> Unit,
+    onTriggerBriefing: (micGranted: Boolean) -> Unit,
+    onStandby: () -> Unit,
+    onOpenConsole: () -> Unit,
+    onSetWakeWordEnabled: (Boolean) -> Unit,
+    onSetFloatingOrbEnabled: (Boolean) -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -110,13 +139,37 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     var pendingPrompt by remember { mutableStateOf<String?>(null) }
+    var pendingOpenConsole by remember { mutableStateOf(false) }
+    var pendingBriefing by remember { mutableStateOf(false) }
+    var showTypeComposer by remember { mutableStateOf(false) }
+    var typedDraft by remember { mutableStateOf("") }
+    var showSystemSheet by remember { mutableStateOf(false) }
 
     val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         onRefreshCapabilities()
-        onStartVoice(granted, pendingPrompt)
-        pendingPrompt = null
+        if (pendingBriefing) {
+            pendingBriefing = false
+            onTriggerBriefing(granted)
+        } else {
+            onStartVoice(granted, pendingOpenConsole, pendingPrompt)
+            pendingPrompt = null
+            pendingOpenConsole = false
+        }
+    }
+
+    val wakePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        onRefreshCapabilities()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            onSetWakeWordEnabled(true)
+        }
     }
 
     val overlayPermLauncher = rememberLauncherForActivityResult(
@@ -128,7 +181,7 @@ fun HomeScreen(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (hasMic && Settings.canDrawOverlays(context)) {
-            onStartOverlay()
+            onSetFloatingOrbEnabled(true)
         }
     }
 
@@ -138,36 +191,85 @@ fun HomeScreen(
         onRefreshCapabilities()
     }
 
-    fun launchJarvis(initialPrompt: String? = null) {
-        if (!uiState.hasConfiguredApiKey) {
-            onStartVoice(false, initialPrompt)
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
+    fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            onStartVoice(true, initialPrompt)
+    }
+
+    fun launchSpeak(initialPrompt: String? = null, openConsole: Boolean = false) {
+        if (!uiState.hasConfiguredApiKey) {
+            onStartVoice(false, openConsole, initialPrompt)
+            return
+        }
+        if (uiState.isVoiceSessionActive && initialPrompt == null) {
+            onToggleMute()
+            return
+        }
+        if (initialPrompt != null && uiState.isVoiceSessionActive) {
+            onSendTypedCommand(initialPrompt)
+            return
+        }
+        if (hasMicPermission()) {
+            onStartVoice(true, openConsole, initialPrompt)
         } else {
             pendingPrompt = initialPrompt
+            pendingOpenConsole = openConsole
+            pendingBriefing = false
             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    fun toggleFloatingOverlay(enable: Boolean) {
-        if (!enable) {
-            onStopOverlay()
+    fun launchBriefing() {
+        if (!uiState.hasConfiguredApiKey) {
+            onOpenApiKeyDialog()
             return
         }
-        if (!uiState.capabilities.hasOverlay) {
+        if (hasMicPermission()) {
+            onTriggerBriefing(true)
+        } else {
+            pendingBriefing = true
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun toggleWakeWord(enable: Boolean) {
+        if (!enable) {
+            onSetWakeWordEnabled(false)
+            return
+        }
+        if (!Settings.canDrawOverlays(context)) {
+            onOpenOverlaySettings()
+        }
+        val needed = mutableListOf<String>()
+        if (!hasMicPermission()) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            wakePermLauncher.launch(needed.toTypedArray())
+        } else {
+            onSetWakeWordEnabled(true)
+        }
+    }
+
+    fun toggleFloatingPanda(enable: Boolean) {
+        if (!enable) {
+            onSetFloatingOrbEnabled(false)
+            return
+        }
+        if (!Settings.canDrawOverlays(context)) {
             onOpenOverlaySettings()
             return
         }
         val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasMicPermission()) {
             needed.add(Manifest.permission.RECORD_AUDIO)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -179,7 +281,7 @@ fun HomeScreen(
         if (needed.isNotEmpty()) {
             overlayPermLauncher.launch(needed.toTypedArray())
         } else {
-            onStartOverlay()
+            onSetFloatingOrbEnabled(true)
         }
     }
 
@@ -196,54 +298,27 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = HudVoidBlack,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp,
-                shadowElevation = 8.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Button(
-                        onClick = { launchJarvis() },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 600.dp)
-                            .height(56.dp)
-                            .testTag("start_live_practice_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "${stringResource(R.string.cta_talk_to_jarvis)} • ${uiState.selectedVoice.label}",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            HudSystemStatusBar(
+                uiState = uiState,
+                onOpenConsole = onOpenConsole
+            )
         }
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            HudVoidBlack,
+                            Color(0xFF061121),
+                            HudVoidBlack
+                        )
+                    )
+                )
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -251,19 +326,15 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 640.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
-                    JarvisTopHeader(
-                        actionsCount = uiState.actionLogs.size,
-                        hasConfiguredApiKey = uiState.hasConfiguredApiKey,
-                        onOpenApiKeyDialog = onOpenApiKeyDialog
+                    JarvisHudHeader(
+                        uiState = uiState,
+                        onOpenApiKeyDialog = onOpenApiKeyDialog,
+                        onOpenSystemMenu = { showSystemSheet = true }
                     )
-                }
-
-                item {
-                    JarvisHeroCard(voiceLabel = uiState.selectedVoice.label)
                 }
 
                 if (!uiState.hasConfiguredApiKey) {
@@ -272,120 +343,79 @@ fun HomeScreen(
                     }
                 }
 
-                item {
-                    SectionLabel(title = stringResource(R.string.section_system_controls))
-                }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FloatingOverlayCard(
-                            isRunning = uiState.isOverlayRunning,
-                            hasOverlayPermission = uiState.capabilities.hasOverlay,
-                            onToggle = { toggleFloatingOverlay(it) }
-                        )
-                        AccessibilityControlCard(
-                            isEnabled = uiState.capabilities.hasAccessibility,
-                            onClick = onOpenAccessibilitySettings
-                        )
-                        PermissionsSummaryRow(
-                            capabilities = uiState.capabilities,
-                            onGrantPhone = ::requestPhonePermissions,
-                            onOpenBrightness = onOpenWriteSettings
+                if (uiState.sessionState is VoiceSessionState.Error) {
+                    item {
+                        HudErrorBanner(
+                            message = uiState.sessionState.message,
+                            onRetry = { launchSpeak() }
                         )
                     }
                 }
 
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionLabel(title = stringResource(R.string.section_assistant_voice))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        JarvisCircularHudRing(
+                            uiState = uiState,
+                            onRingClick = { launchSpeak() },
+                            modifier = Modifier.testTag("start_live_practice_button")
+                        )
+
+                        HudLiveSubtitlesPanel(
+                            userSubtitle = uiState.liveUserSubtitle,
+                            assistantSubtitle = uiState.liveAssistantSubtitle,
+                            lastActionSummary = uiState.lastActionSummary,
+                            isVoiceActive = uiState.isVoiceSessionActive
+                        )
+                    }
+                }
+
+                item {
+                    QuickActionOrbitRow(
+                        isVoiceActive = uiState.isVoiceSessionActive,
+                        isMuted = uiState.isMuted,
+                        isTypeOpen = showTypeComposer,
+                        onSpeak = { launchSpeak() },
+                        onToggleType = { showTypeComposer = !showTypeComposer },
+                        onBriefing = { launchBriefing() },
+                        onStandby = onStandby
+                    )
+                }
+
+                item {
+                    AnimatedVisibility(visible = showTypeComposer) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            AssistantVoice.entries.forEach { voice ->
-                                val selected = voice == uiState.selectedVoice
-                                Surface(
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onSelectVoice(voice) }
-                                        .testTag("voice_option_${voice.name.lowercase()}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.RecordVoiceOver,
-                                                contentDescription = null,
-                                                tint = if (selected) {
-                                                    MaterialTheme.colorScheme.secondary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = voice.label,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        Text(
-                                            text = voice.vibe,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionLabel(title = stringResource(R.string.section_quick_commands))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            JarvisPresets.quickCommands.forEachIndexed { index, sample ->
-                                AssistChip(
-                                    onClick = { launchJarvis(sample.prompt) },
-                                    label = { Text(sample.label) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Bolt,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("quick_cmd_$index")
+                            OutlinedTextField(
+                                value = typedDraft,
+                                onValueChange = { typedDraft = it },
+                                placeholder = { Text("Command J.A.R.V.I.S. (English / Hinglish)…") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("hud_type_input")
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (typedDraft.isNotBlank()) {
+                                        onSendTypedCommand(typedDraft)
+                                        typedDraft = ""
+                                    }
+                                },
+                                enabled = typedDraft.isNotBlank(),
+                                modifier = Modifier.testTag("hud_type_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = stringResource(R.string.cd_send_text),
+                                    tint = if (typedDraft.isNotBlank()) HudCyan else MaterialTheme.colorScheme.outline
                                 )
                             }
                         }
@@ -393,19 +423,79 @@ fun HomeScreen(
                 }
 
                 item {
-                    SectionLabel(title = stringResource(R.string.section_recent_actions))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HudSectionTitle(title = stringResource(R.string.section_voice_commands))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            JarvisPresets.quickCommands.forEachIndexed { index, sample ->
+                                VoiceCommandHudCard(
+                                    sample = sample,
+                                    icon = commandIconFor(index),
+                                    onClick = { launchSpeak(initialPrompt = sample.prompt) },
+                                    modifier = Modifier.testTag("quick_cmd_$index")
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (uiState.actionLogs.isEmpty()) {
-                    item {
-                        EmptyActionsCard()
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HudSectionTitle(title = stringResource(R.string.section_system_controls))
+                        WakeWordAndPandaStrip(
+                            isWakeWordEnabled = uiState.isWakeWordEnabled,
+                            isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
+                            hasOverlayPermission = uiState.capabilities.hasOverlay,
+                            hasAccessibility = uiState.capabilities.hasAccessibility,
+                            onToggleWakeWord = ::toggleWakeWord,
+                            onToggleFloatingPanda = ::toggleFloatingPanda,
+                            onOpenAccessibility = onOpenAccessibilitySettings
+                        )
                     }
-                } else {
-                    items(uiState.actionLogs, key = { it.id }) { log ->
+                }
+
+                if (uiState.actionLogs.isNotEmpty()) {
+                    item {
+                        HudSectionTitle(title = stringResource(R.string.section_recent_actions))
+                    }
+                    items(uiState.actionLogs.take(5), key = { it.id }) { log ->
                         ToolActionCard(log = log)
                     }
                 }
             }
+        }
+    }
+
+    if (showSystemSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSystemSheet = false },
+            sheetState = sheetState,
+            containerColor = HudDeepNavy
+        ) {
+            SystemModulesSheetContent(
+                uiState = uiState,
+                onSelectVoice = onSelectVoice,
+                onToggleWakeWord = ::toggleWakeWord,
+                onToggleFloatingPanda = ::toggleFloatingPanda,
+                onOpenAccessibility = {
+                    showSystemSheet = false
+                    onOpenAccessibilitySettings()
+                },
+                onGrantPhone = ::requestPhonePermissions,
+                onOpenBrightness = {
+                    showSystemSheet = false
+                    onOpenWriteSettings()
+                },
+                onOpenApiKey = {
+                    showSystemSheet = false
+                    onOpenApiKeyDialog()
+                }
+            )
         }
     }
 
@@ -422,11 +512,26 @@ fun HomeScreen(
 }
 
 @Composable
-private fun JarvisTopHeader(
-    actionsCount: Int,
-    hasConfiguredApiKey: Boolean,
-    onOpenApiKeyDialog: () -> Unit
+private fun JarvisHudHeader(
+    uiState: JarvisUiState,
+    onOpenApiKeyDialog: () -> Unit,
+    onOpenSystemMenu: () -> Unit
 ) {
+    val isLive = uiState.isVoiceSessionActive
+    val statusText = when {
+        uiState.sessionState is VoiceSessionState.Speaking -> "SPEAKING"
+        uiState.sessionState is VoiceSessionState.Listening -> "LISTENING"
+        uiState.sessionState is VoiceSessionState.ExecutingTool -> "EXECUTING"
+        uiState.isNetworkOnline && uiState.hasConfiguredApiKey -> "ONLINE"
+        else -> "OFFLINE"
+    }
+    val statusColor = when {
+        uiState.sessionState is VoiceSessionState.Speaking -> HudMintTeal
+        uiState.sessionState is VoiceSessionState.ExecutingTool -> HudAmber
+        uiState.isNetworkOnline && uiState.hasConfiguredApiKey -> HudCyan
+        else -> HudError
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -437,51 +542,52 @@ private fun JarvisTopHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primary,
-                shape = CircleShape,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Column {
+            ArcReactorEmblem(isActive = isLive)
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = stringResource(R.string.app_name),
+                    text = stringResource(R.string.hud_title),
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = HudCyan,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stringResource(R.string.app_tagline),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = stringResource(R.string.hud_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            if (actionsCount > 0) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(50.dp)
+            Surface(
+                color = statusColor.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(50.dp),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
                     Text(
-                        text = "$actionsCount actions",
+                        text = statusText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        color = statusColor
                     )
                 }
             }
+
             IconButton(
                 onClick = onOpenApiKeyDialog,
                 modifier = Modifier.testTag("api_key_settings_button")
@@ -489,11 +595,18 @@ private fun JarvisTopHeader(
                 Icon(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = stringResource(R.string.cd_api_key_settings),
-                    tint = if (hasConfiguredApiKey) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
+                    tint = if (uiState.hasConfiguredApiKey) HudCyan else HudAmber
+                )
+            }
+
+            IconButton(
+                onClick = onOpenSystemMenu,
+                modifier = Modifier.testTag("system_modules_menu_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = stringResource(R.string.cd_system_menu),
+                    tint = HudCyan
                 )
             }
         }
@@ -501,184 +614,399 @@ private fun JarvisTopHeader(
 }
 
 @Composable
-private fun JarvisHeroCard(voiceLabel: String) {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = Color(0xFF0A1220),
-        border = BorderStroke(1.dp, primary.copy(alpha = 0.28f)),
-        modifier = Modifier.fillMaxWidth()
+private fun QuickActionOrbitRow(
+    isVoiceActive: Boolean,
+    isMuted: Boolean,
+    isTypeOpen: Boolean,
+    onSpeak: () -> Unit,
+    onToggleType: () -> Unit,
+    onBriefing: () -> Unit,
+    onStandby: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        CircularHudAction(
+            icon = if (isVoiceActive && isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+            label = if (isVoiceActive) (if (isMuted) "Unmute" else "Active") else "Speak",
+            active = isVoiceActive && !isMuted,
+            accent = if (isVoiceActive) HudMintTeal else HudCyan,
+            onClick = onSpeak,
+            testTag = "hud_action_speak"
+        )
+        CircularHudAction(
+            icon = Icons.Rounded.Keyboard,
+            label = "Type",
+            active = isTypeOpen,
+            accent = HudCyan,
+            onClick = onToggleType,
+            testTag = "hud_action_type"
+        )
+        CircularHudAction(
+            icon = Icons.Rounded.AutoAwesome,
+            label = "Briefing",
+            active = false,
+            accent = HudElectricBlue,
+            onClick = onBriefing,
+            testTag = "hud_action_briefing"
+        )
+        CircularHudAction(
+            icon = Icons.Rounded.PowerSettingsNew,
+            label = "Standby",
+            active = !isVoiceActive,
+            accent = if (isVoiceActive) HudAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onStandby,
+            testTag = "hud_action_standby"
+        )
+    }
+}
+
+@Composable
+private fun CircularHudAction(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            color = if (active) accent.copy(alpha = 0.22f) else HudPanelNavy,
+            shape = CircleShape,
+            border = BorderStroke(1.5.dp, if (active) accent else accent.copy(alpha = 0.45f)),
             modifier = Modifier
-                .fillMaxWidth()
-                .height(174.dp)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF091326), Color(0xFF0E2339))
-                    )
-                )
+                .size(56.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+                .testTag(testTag)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width * 0.84f, size.height * 0.42f)
-                drawCircle(
-                    color = primary.copy(alpha = 0.16f),
-                    radius = size.height * 0.48f,
-                    center = center
-                )
-                drawCircle(
-                    color = secondary.copy(alpha = 0.35f),
-                    radius = size.height * 0.30f,
-                    center = center,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-                drawCircle(
-                    color = primary.copy(alpha = 0.75f),
-                    radius = size.height * 0.14f,
-                    center = center
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) accent else HudCyan,
+                    modifier = Modifier.size(24.dp)
                 )
             }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun VoiceCommandHudCard(
+    sample: QuickCommandSample,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = HudPanelNavy,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.34f)),
+        modifier = modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = HudCyan.copy(alpha = 0.14f),
+                shape = CircleShape,
+                modifier = Modifier.size(34.dp)
             ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = HudCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = sample.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = sample.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WakeWordAndPandaStrip(
+    isWakeWordEnabled: Boolean,
+    isFloatingOrbEnabled: Boolean,
+    hasOverlayPermission: Boolean,
+    hasAccessibility: Boolean,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onToggleFloatingPanda: (Boolean) -> Unit,
+    onOpenAccessibility: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(
+            color = HudPanelNavy,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Hearing,
+                    contentDescription = null,
+                    tint = if (isWakeWordEnabled) HudMintTeal else HudCyan
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Background Wake Word (\"Jarvis\")",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isWakeWordEnabled) {
+                            "Active — say \"Hey Jarvis\" anytime to wake Panda HUD"
+                        } else {
+                            "Listen in background & pop cute animated Panda overlay"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isWakeWordEnabled,
+                    onCheckedChange = onToggleWakeWord,
+                    modifier = Modifier.testTag("wake_word_toggle_switch")
+                )
+            }
+        }
+
+        Surface(
+            color = HudPanelNavy,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Pets,
+                    contentDescription = null,
+                    tint = if (isFloatingOrbEnabled) HudMintTeal else HudCyan
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Floating Panda Overlay",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when {
+                            isFloatingOrbEnabled -> "Panda trigger pinned — expands & animates on voice"
+                            hasOverlayPermission -> "Show cute round Panda at top on every background task"
+                            else -> "Tap switch to grant Display Over Other Apps"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isFloatingOrbEnabled,
+                    onCheckedChange = onToggleFloatingPanda,
+                    modifier = Modifier.testTag("overlay_toggle_switch")
+                )
+            }
+        }
+
+        Surface(
+            color = HudPanelNavy,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenAccessibility)
+                .testTag("accessibility_setup_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AccessibilityNew,
+                    contentDescription = null,
+                    tint = if (hasAccessibility) HudMintTeal else HudAmber
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Screen Control (Accessibility)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (hasAccessibility) {
+                            "Enabled — Jarvis can tap & scroll screens by voice"
+                        } else {
+                            "Tap to enable Jarvis Screen Control"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Surface(
-                    color = primary.copy(alpha = 0.18f),
+                    color = if (hasAccessibility) HudMintTeal.copy(alpha = 0.16f) else HudAmber.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(50.dp)
                 ) {
                     Text(
-                        text = "DIRECT GEMINI LIVE • $voiceLabel",
+                        text = if (hasAccessibility) "ACTIVE" else "ENABLE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFBAE6FD),
+                        color = if (hasAccessibility) HudMintTeal else HudAmber,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
-                Text(
-                    text = stringResource(R.string.home_headline),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White
-                )
-                Text(
-                    text = stringResource(R.string.home_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.82f)
-                )
             }
         }
     }
 }
 
 @Composable
-private fun FloatingOverlayCard(
-    isRunning: Boolean,
-    hasOverlayPermission: Boolean,
-    onToggle: (Boolean) -> Unit
+private fun SystemModulesSheetContent(
+    uiState: JarvisUiState,
+    onSelectVoice: (AssistantVoice) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onToggleFloatingPanda: (Boolean) -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onGrantPhone: () -> Unit,
+    onOpenBrightness: () -> Unit,
+    onOpenApiKey: () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PictureInPictureAlt,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Floating Mic Orb",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = when {
-                        isRunning -> "Visible across apps — tap orb to wake or mute"
-                        hasOverlayPermission -> "Trigger Jarvis from anywhere on your phone"
-                        else -> "Tap switch to allow Display over other apps"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = isRunning,
-                onCheckedChange = onToggle,
-                modifier = Modifier.testTag("overlay_toggle_switch")
-            )
-        }
-    }
-}
-
-@Composable
-private fun AccessibilityControlCard(
-    isEnabled: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("accessibility_setup_button")
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        Text(
+            text = "J.A.R.V.I.S. SYSTEM MODULES",
+            style = MaterialTheme.typography.titleMedium,
+            color = HudCyan
+        )
+
+        Text(
+            text = stringResource(R.string.section_assistant_voice),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.AccessibilityNew,
-                contentDescription = null,
-                tint = if (isEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Screen Control (Accessibility)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = if (isEnabled) {
-                        "Active — Jarvis can tap buttons, scroll, and navigate"
-                    } else {
-                        "Enable 'Jarvis Screen Control' to tap & scroll by voice"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Surface(
-                color = if (isEnabled) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                },
-                shape = RoundedCornerShape(50.dp)
-            ) {
-                Text(
-                    text = if (isEnabled) "Active" else "Enable",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isEnabled) {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onTertiaryContainer
-                    },
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+            AssistantVoice.entries.forEach { voice ->
+                val selected = voice == uiState.selectedVoice
+                Surface(
+                    color = if (selected) HudCyan.copy(alpha = 0.18f) else HudPanelNavy,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) HudCyan else HudCyan.copy(alpha = 0.28f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectVoice(voice) }
+                        .testTag("voice_option_${voice.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = if (selected) HudCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = voice.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = voice.vibe,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
+
+        WakeWordAndPandaStrip(
+            isWakeWordEnabled = uiState.isWakeWordEnabled,
+            isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
+            hasOverlayPermission = uiState.capabilities.hasOverlay,
+            hasAccessibility = uiState.capabilities.hasAccessibility,
+            onToggleWakeWord = onToggleWakeWord,
+            onToggleFloatingPanda = onToggleFloatingPanda,
+            onOpenAccessibility = onOpenAccessibility
+        )
+
+        PermissionsSummaryRow(
+            capabilities = uiState.capabilities,
+            onGrantPhone = onGrantPhone,
+            onOpenBrightness = onOpenBrightness
+        )
+
+        FilledTonalButton(
+            onClick = onOpenApiKey,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Icon(imageVector = Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Configure Gemini API Key")
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
@@ -723,13 +1051,9 @@ private fun ActionTileButton(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = if (active) {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
+        color = if (active) HudMintTeal.copy(alpha = 0.14f) else HudPanelNavy,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, if (active) HudMintTeal.copy(alpha = 0.5f) else HudCyan.copy(alpha = 0.28f)),
         modifier = modifier
             .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
@@ -743,7 +1067,7 @@ private fun ActionTileButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (active) HudMintTeal else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -758,74 +1082,32 @@ private fun ActionTileButton(
 }
 
 @Composable
-private fun EmptyActionsCard() {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.TouchApp,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Voice phone actions appear here",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Ask Jarvis to open apps, call or message contacts, toggle torch/Wi-Fi, search, or scroll.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ToolActionCard(log: ToolActionLog) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        color = HudPanelNavy,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.24f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = if (log.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
                 contentDescription = null,
-                tint = if (log.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                tint = if (log.success) HudMintTeal else HudError
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = log.toolName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    text = log.toolName.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HudCyan
                 )
                 Text(
                     text = log.summary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -842,29 +1124,30 @@ private fun ToolActionCard(log: ToolActionLog) {
 private fun ApiKeyMissingBanner(onOpenApiKeyDialog: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, HudAmber.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Key,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                tint = HudAmber
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = stringResource(R.string.api_key_missing_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HudAmber
                 )
                 Text(
                     text = stringResource(R.string.api_key_missing_subtitle),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
             FilledTonalButton(
@@ -880,12 +1163,53 @@ private fun ApiKeyMissingBanner(onOpenApiKeyDialog: () -> Unit) {
 }
 
 @Composable
-private fun SectionLabel(title: String) {
+private fun HudErrorBanner(message: String, onRetry: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, HudError.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = HudError
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onRetry, modifier = Modifier.height(48.dp)) {
+                Text(stringResource(R.string.action_retry))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudSectionTitle(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onBackground
+        style = MaterialTheme.typography.labelSmall,
+        color = HudCyan,
+        fontWeight = FontWeight.Bold
     )
+}
+
+private fun commandIconFor(index: Int): ImageVector = when (index) {
+    0 -> Icons.Rounded.RocketLaunch
+    1 -> Icons.Rounded.Call
+    2 -> Icons.Rounded.FlashlightOn
+    3 -> Icons.Rounded.MusicNote
+    4 -> Icons.Rounded.Sms
+    else -> Icons.Rounded.TouchApp
 }
 
 @Composable
@@ -915,11 +1239,11 @@ private fun ApiKeySettingsDialog(
                     Text(
                         text = promptReason,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = HudCyan
                     )
                 }
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = HudPanelNavy,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {

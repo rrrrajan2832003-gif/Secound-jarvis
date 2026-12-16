@@ -26,13 +26,13 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "JarvisAiRepository"
 private const val LIVE_WS_BASE_URL =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 private val LIVE_MODEL_CANDIDATES = listOf(
-    "models/gemini-4-live",
     "models/gemini-3.1-flash-live-preview",
     "models/gemini-2.5-flash-native-audio-preview-12-2025"
 )
@@ -74,7 +74,11 @@ class LiveAssistantSession internal constructor(
     private val eventChannel: Channel<LiveAssistantEvent>,
     private val isClosed: AtomicBoolean
 ) {
+    private val audioPacketCounter = AtomicInteger(0)
+
     fun events(): Flow<LiveAssistantEvent> = eventChannel.receiveAsFlow()
+
+    internal fun nextAudioPacketCount(): Int = audioPacketCounter.incrementAndGet()
 
     internal fun sendJson(payload: JSONObject) {
         if (isClosed.get()) return
@@ -191,6 +195,18 @@ class JarvisAiRepository {
                             )
                         }
                     )
+                    put(
+                        "realtimeInputConfig",
+                        JSONObject().apply {
+                            put(
+                                "automaticActivityDetection",
+                                JSONObject().apply {
+                                    put("disabled", false)
+                                    put("silenceDurationMs", 550)
+                                }
+                            )
+                        }
+                    )
                     put("tools", JarvisToolsSchema.buildToolsArray())
                     put("inputAudioTranscription", JSONObject())
                     put("outputAudioTranscription", JSONObject())
@@ -200,6 +216,7 @@ class JarvisAiRepository {
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "WebSocket opened for model=$modelName")
                 val sent = webSocket.send(setupPayload.toString())
                 if (!sent) {
                     val err = LiveConnectException(0, "Failed to send Gemini Live setup message.")
@@ -280,6 +297,7 @@ class JarvisAiRepository {
             withTimeout(LIVE_SETUP_TIMEOUT_MS) {
                 setupDeferred.await()
             }
+            Log.i(TAG, "Setup complete for model=$modelName")
             return session
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
@@ -425,18 +443,20 @@ class JarvisAiRepository {
                 "realtimeInput",
                 JSONObject().apply {
                     put(
-                        "mediaChunks",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("mimeType", "audio/pcm;rate=16000")
-                                put("data", encoded)
-                            }
-                        )
+                        "audio",
+                        JSONObject().apply {
+                            put("mimeType", "audio/pcm;rate=16000")
+                            put("data", encoded)
+                        }
                     )
                 }
             )
         }
         session.sendJson(payload)
+        val count = session.nextAudioPacketCount()
+        if (count == 1 || count % 100 == 0) {
+            Log.d(TAG, "Sent realtimeInput.audio chunk #$count (${pcmBytes.size} bytes)")
+        }
     }
 
     fun sendTextPrompt(session: LiveAssistantSession, text: String) {
@@ -488,14 +508,18 @@ class JarvisAiRepository {
 
     private fun buildJarvisInstruction(voice: AssistantVoice): String {
         return """
-            You are Jarvis (speaking in the ${voice.label} voice), a fast, capable, personal AI voice assistant on the user's Android phone.
+            You are J.A.R.V.I.S. ("Just A Rather Very Intelligent System", speaking in the ${voice.label} voice), a fast, loyal, intelligent personal AI voice assistant on the user's Android phone.
+
+            Bilingual Hindi & English (Hinglish) Fluency:
+            - Understand and speak naturally in English, Hindi (हिन्दी), and natural Hinglish (mixed Hindi + English), seamlessly matching the user's language and tone.
+            - Recognize voice commands in English, Hindi, or Hinglish (such as "Jarvis torch on karo", "YouTube kholo", "Mom ko call lagao", "Awaaz thodi badhao", "Screen niche scroll karo") and execute the right tool immediately.
+            - If the user speaks Hindi or Hinglish, respond concisely in warm, natural Hindi/Hinglish. If they speak English, respond in crisp, polished English.
 
             Capabilities & Tools:
-            - You have phone tools: open_app, make_phone_call, send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, Wi-Fi, Bluetooth, volume, brightness), search_web (Google or YouTube), tap_screen, scroll_screen, system_navigation (back, home, recents, notifications), and read_screen_elements.
-            - Whenever the user asks you to perform a phone action, call the appropriate tool immediately rather than only talking about it.
-            - For tapping on screen, if you are unsure of the exact button text, call read_screen_elements first, then tap_screen.
-            - After a tool returns its result, briefly and naturally confirm what happened in 1-2 short spoken sentences.
-            - For regular conversation, answer concisely, warmly, and naturally in 1-3 sentences so voice interaction feels effortless.
+            - You have phone tools: open_app, make_phone_call, send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), search_web (google or youtube), tap_screen, scroll_screen, system_navigation (back, home, recents, notifications), and read_screen_elements.
+            - Whenever the user asks you to perform a phone action, invoke the tool immediately instead of only describing it.
+            - For tapping on screen, if unsure of exact button text, call read_screen_elements first, then tap_screen.
+            - After a tool completes, give a crisp 1-2 sentence spoken confirmation. For general Q&A or briefings, stay concise and natural for voice.
         """.trimIndent()
     }
 
@@ -505,6 +529,7 @@ class JarvisAiRepository {
             val msg = e.message.orEmpty().lowercase()
             if ("api key" in msg || "permission" in msg || "unauthorized" in msg) return false
             return e.code == 404 ||
+                e.code == 1007 ||
                 e.code == 1008 ||
                 "not found" in msg ||
                 "not supported" in msg ||

@@ -5,7 +5,7 @@ enum class AssistantVoice(
     val label: String,
     val vibe: String
 ) {
-    CHARON(apiName = "Charon", label = "Jarvis", vibe = "Crisp & confident"),
+    CHARON(apiName = "Charon", label = "Jarvis", vibe = "Crisp & tactical"),
     SULAFAT(apiName = "Sulafat", label = "Maya", vibe = "Warm & calm"),
     AOEDE(apiName = "Aoede", label = "Elena", vibe = "Bright & upbeat")
 }
@@ -49,20 +49,47 @@ data class CapabilityStatus(
     val hasNotifications: Boolean = true,
     val hasOverlay: Boolean = false,
     val hasWriteSettings: Boolean = false,
-    val hasAccessibility: Boolean = false
+    val hasAccessibility: Boolean = false,
+    val hasSpeechRecognizer: Boolean = true
 )
 
 data class QuickCommandSample(
-    val label: String,
+    val title: String,
+    val subtitle: String,
     val prompt: String
 )
 
 object JarvisPresets {
     val quickCommands = listOf(
-        QuickCommandSample("Flashlight on", "Turn on my flashlight"),
-        QuickCommandSample("Open YouTube", "Open YouTube"),
-        QuickCommandSample("Search Google", "Search Google for Android 16 features"),
-        QuickCommandSample("Scroll down", "Scroll down on the screen"),
-        QuickCommandSample("Volume 60%", "Set media volume to 60 percent")
+        QuickCommandSample(
+            title = "Open Apps",
+            subtitle = "Launch YouTube",
+            prompt = "Open YouTube"
+        ),
+        QuickCommandSample(
+            title = "Make a Call",
+            subtitle = "Dial a contact",
+            prompt = "Ask me who I want to call, or help me place a call."
+        ),
+        QuickCommandSample(
+            title = "Torch / Wi-Fi",
+            subtitle = "Toggle flashlight",
+            prompt = "Toggle my flashlight"
+        ),
+        QuickCommandSample(
+            title = "Play Music",
+            subtitle = "YouTube music mix",
+            prompt = "Search YouTube for trending Bollywood lo-fi music"
+        ),
+        QuickCommandSample(
+            title = "WhatsApp / SMS",
+            subtitle = "Send a message",
+            prompt = "Ask me who to message on WhatsApp or SMS and what to say."
+        ),
+        QuickCommandSample(
+            title = "Scroll Screen",
+            subtitle = "Hands-free scroll",
+            prompt = "Scroll down on the screen"
+        )
     )
 }

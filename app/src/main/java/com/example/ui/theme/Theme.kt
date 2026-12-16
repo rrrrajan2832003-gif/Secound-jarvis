@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -39,43 +38,43 @@ private val JarvisLightColorScheme = lightColorScheme(
 )
 
 private val JarvisDarkColorScheme = darkColorScheme(
-    primary = ArcCyanDark,
-    onPrimary = Color(0xFF041D2D),
-    primaryContainer = ArcCyanContainerDark,
-    onPrimaryContainer = OnArcCyanContainerDark,
-    secondary = TealDark,
-    onSecondary = Color(0xFF042622),
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = OnTealContainerDark,
-    tertiary = AmberDark,
-    onTertiary = Color(0xFF2B1800),
-    tertiaryContainer = AmberContainerDark,
-    onTertiaryContainer = OnAmberContainerDark,
-    background = DarkBg,
-    onBackground = DarkInk,
-    surface = DarkBg,
-    onSurface = DarkInk,
-    surfaceVariant = DarkSurface,
-    onSurfaceVariant = DarkMuted,
-    surfaceContainerLowest = DarkBg,
-    surfaceContainerLow = DarkSurface,
-    surfaceContainer = DarkCard,
-    surfaceContainerHigh = DarkCard,
-    outline = DarkOutline,
-    error = ErrorDark,
-    errorContainer = ErrorContainerDark,
+    primary = HudCyan,
+    onPrimary = Color(0xFF031824),
+    primaryContainer = HudCyanDim,
+    onPrimaryContainer = HudCyanBright,
+    secondary = HudMintTeal,
+    onSecondary = Color(0xFF03231D),
+    secondaryContainer = HudMintContainer,
+    onSecondaryContainer = Color(0xFFA7FFEB),
+    tertiary = HudAmber,
+    onTertiary = Color(0xFF291A00),
+    tertiaryContainer = HudAmberContainer,
+    onTertiaryContainer = HudAmberText,
+    background = HudVoidBlack,
+    onBackground = HudInk,
+    surface = HudVoidBlack,
+    onSurface = HudInk,
+    surfaceVariant = HudDeepNavy,
+    onSurfaceVariant = HudMutedInk,
+    surfaceContainerLowest = HudVoidBlack,
+    surfaceContainerLow = HudDeepNavy,
+    surfaceContainer = HudPanelNavy,
+    surfaceContainerHigh = HudPanelElevated,
+    outline = HudOutline,
+    error = HudError,
+    errorContainer = HudErrorContainer,
 )
 
 private val JarvisShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable
 fun JarvisTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) JarvisDarkColorScheme else JarvisLightColorScheme
