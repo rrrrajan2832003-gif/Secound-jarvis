@@ -1,0 +1,194 @@
+package com.example.ai
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+object JarvisToolsSchema {
+
+    fun buildToolsArray(): JSONArray {
+        val declarations = JSONArray()
+            .put(openAppDeclaration())
+            .put(makePhoneCallDeclaration())
+            .put(sendMessageDeclaration())
+            .put(controlDeviceSettingDeclaration())
+            .put(searchWebDeclaration())
+            .put(tapScreenDeclaration())
+            .put(scrollScreenDeclaration())
+            .put(systemNavigationDeclaration())
+            .put(readScreenElementsDeclaration())
+
+        return JSONArray().put(
+            JSONObject().apply {
+                put("functionDeclarations", declarations)
+            }
+        )
+    }
+
+    private fun openAppDeclaration(): JSONObject = functionDecl(
+        name = "open_app",
+        description = "Launch any installed Android app on the user's phone by its visible app name.",
+        properties = JSONObject().apply {
+            put(
+                "app_name",
+                prop("STRING", "Name of the app to open, e.g., YouTube, WhatsApp, Chrome, Settings, Spotify.")
+            )
+        },
+        required = listOf("app_name")
+    )
+
+    private fun makePhoneCallDeclaration(): JSONObject = functionDecl(
+        name = "make_phone_call",
+        description = "Call a contact by name or phone number.",
+        properties = JSONObject().apply {
+            put(
+                "contact_or_number",
+                prop("STRING", "Contact display name (e.g. Mom) or phone number to call.")
+            )
+        },
+        required = listOf("contact_or_number")
+    )
+
+    private fun sendMessageDeclaration(): JSONObject = functionDecl(
+        name = "send_message",
+        description = "Send an SMS text message or open a pre-filled WhatsApp message to a contact or phone number.",
+        properties = JSONObject().apply {
+            put(
+                "platform",
+                enumProp("Messaging platform to use: sms or whatsapp.", listOf("sms", "whatsapp"))
+            )
+            put(
+                "recipient",
+                prop("STRING", "Recipient contact name or phone number.")
+            )
+            put(
+                "message",
+                prop("STRING", "Message text body to send.")
+            )
+        },
+        required = listOf("platform", "recipient", "message")
+    )
+
+    private fun controlDeviceSettingDeclaration(): JSONObject = functionDecl(
+        name = "control_device_setting",
+        description = "Control phone settings: torch/flashlight, Wi-Fi, Bluetooth, media volume, or screen brightness.",
+        properties = JSONObject().apply {
+            put(
+                "setting",
+                enumProp(
+                    "Which device setting to control.",
+                    listOf("torch", "wifi", "bluetooth", "volume", "brightness")
+                )
+            )
+            put(
+                "action",
+                enumProp(
+                    "Action to perform on the setting.",
+                    listOf("on", "off", "toggle", "set", "increase", "decrease", "open_panel")
+                )
+            )
+            put(
+                "value",
+                prop("INTEGER", "Optional percentage value from 0 to 100 when action is 'set' for volume or brightness.")
+            )
+        },
+        required = listOf("setting", "action")
+    )
+
+    private fun searchWebDeclaration(): JSONObject = functionDecl(
+        name = "search_web",
+        description = "Search Google or YouTube for a query.",
+        properties = JSONObject().apply {
+            put(
+                "engine",
+                enumProp("Search destination: google or youtube.", listOf("google", "youtube"))
+            )
+            put(
+                "query",
+                prop("STRING", "Search query text.")
+            )
+        },
+        required = listOf("engine", "query")
+    )
+
+    private fun tapScreenDeclaration(): JSONObject = functionDecl(
+        name = "tap_screen",
+        description = "Tap an element on the current phone screen by its visible label/text or screen percentage coordinates using Accessibility Service.",
+        properties = JSONObject().apply {
+            put(
+                "target_text",
+                prop("STRING", "Visible text or button label to tap on screen.")
+            )
+            put(
+                "x_percent",
+                prop("NUMBER", "Optional horizontal screen coordinate percentage (0 to 100) if target_text is not specified.")
+            )
+            put(
+                "y_percent",
+                prop("NUMBER", "Optional vertical screen coordinate percentage (0 to 100) if target_text is not specified.")
+            )
+        },
+        required = emptyList()
+    )
+
+    private fun scrollScreenDeclaration(): JSONObject = functionDecl(
+        name = "scroll_screen",
+        description = "Scroll the current phone screen in a direction using Accessibility Service.",
+        properties = JSONObject().apply {
+            put(
+                "direction",
+                enumProp("Scroll direction.", listOf("down", "up", "left", "right"))
+            )
+        },
+        required = listOf("direction")
+    )
+
+    private fun systemNavigationDeclaration(): JSONObject = functionDecl(
+        name = "system_navigation",
+        description = "Perform a global Android navigation action such as Back, Home, Recents, or Notifications.",
+        properties = JSONObject().apply {
+            put(
+                "action",
+                enumProp("Navigation action.", listOf("back", "home", "recents", "notifications"))
+            )
+        },
+        required = listOf("action")
+    )
+
+    private fun readScreenElementsDeclaration(): JSONObject = functionDecl(
+        name = "read_screen_elements",
+        description = "Inspect visible text and clickable labels currently on screen so you know what can be tapped.",
+        properties = JSONObject(),
+        required = emptyList()
+    )
+
+    private fun functionDecl(
+        name: String,
+        description: String,
+        properties: JSONObject,
+        required: List<String>
+    ): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("description", description)
+        put(
+            "parameters",
+            JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", properties)
+                if (required.isNotEmpty()) {
+                    put("required", JSONArray(required))
+                }
+            }
+        )
+    }
+
+    private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("description", description)
+    }
+
+    private fun enumProp(description: String, values: List<String>): JSONObject = JSONObject().apply {
+        put("type", "STRING")
+        put("enum", JSONArray(values))
+        put("description", description)
+    }
+}

@@ -2,10 +2,12 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,28 +33,33 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.WorkOutline
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,58 +70,129 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
-import com.example.model.CoachVoice
-import com.example.model.InterviewRole
-import com.example.model.NotesUiState
-import com.example.model.PracticeNoteEntry
-import com.example.model.PracticeStyle
-import com.example.ui.CoachUiState
-import com.example.ui.components.PacingClarityNotesSheet
+import com.example.ai.ApiKeySource
+import com.example.model.AssistantVoice
+import com.example.model.CapabilityStatus
+import com.example.model.JarvisPresets
+import com.example.model.ToolActionLog
+import com.example.runtime.JarvisUiState
 
 @Composable
 fun HomeScreen(
-    uiState: CoachUiState,
-    onSelectRole: (InterviewRole) -> Unit,
-    onOpenCustomRole: () -> Unit,
-    onDismissCustomRole: () -> Unit,
-    onAddCustomRole: (title: String, focus: String) -> Unit,
-    onSelectStyle: (PracticeStyle) -> Unit,
-    onSelectVoice: (CoachVoice) -> Unit,
-    onStartPractice: (micGranted: Boolean) -> Unit,
-    onInspectHistory: (PracticeNoteEntry) -> Unit,
-    onDismissHistory: () -> Unit
+    uiState: JarvisUiState,
+    onSelectVoice: (AssistantVoice) -> Unit,
+    onStartVoice: (micGranted: Boolean, initialPrompt: String?) -> Unit,
+    onStartOverlay: () -> Unit,
+    onStopOverlay: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenWriteSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRefreshCapabilities: () -> Unit,
+    onOpenApiKeyDialog: () -> Unit,
+    onDismissApiKeyDialog: () -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onClearApiKey: () -> Unit
 ) {
     val context = LocalContext.current
+    var pendingPrompt by remember { mutableStateOf<String?>(null) }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        onStartPractice(granted)
+        onRefreshCapabilities()
+        onStartVoice(granted, pendingPrompt)
+        pendingPrompt = null
     }
 
-    fun launchWithMicCheck() {
+    val overlayPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        onRefreshCapabilities()
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic && Settings.canDrawOverlays(context)) {
+            onStartOverlay()
+        }
+    }
+
+    val phonePermsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        onRefreshCapabilities()
+    }
+
+    fun launchJarvis(initialPrompt: String? = null) {
+        if (!uiState.hasConfiguredApiKey) {
+            onStartVoice(false, initialPrompt)
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            onStartPractice(true)
+            onStartVoice(true, initialPrompt)
         } else {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            pendingPrompt = initialPrompt
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    fun toggleFloatingOverlay(enable: Boolean) {
+        if (!enable) {
+            onStopOverlay()
+            return
+        }
+        if (!uiState.capabilities.hasOverlay) {
+            onOpenOverlaySettings()
+            return
+        }
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            overlayPermLauncher.launch(needed.toTypedArray())
+        } else {
+            onStartOverlay()
+        }
+    }
+
+    fun requestPhonePermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CONTACTS
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        phonePermsLauncher.launch(perms.toTypedArray())
     }
 
     Scaffold(
@@ -134,7 +212,7 @@ fun HomeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Button(
-                        onClick = { launchWithMicCheck() },
+                        onClick = { launchJarvis() },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -153,7 +231,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "${stringResource(R.string.cta_start_live)} • ${uiState.selectedRole.title}",
+                            text = "${stringResource(R.string.cta_talk_to_jarvis)} • ${uiState.selectedVoice.label}",
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -174,90 +252,57 @@ fun HomeScreen(
                     .fillMaxSize()
                     .widthIn(max = 640.dp),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 item {
-                    HomeTopHeader(notesCount = uiState.sessionHistory.size)
+                    JarvisTopHeader(
+                        actionsCount = uiState.actionLogs.size,
+                        hasConfiguredApiKey = uiState.hasConfiguredApiKey,
+                        onOpenApiKeyDialog = onOpenApiKeyDialog
+                    )
                 }
 
                 item {
-                    StudioHeroBanner()
+                    JarvisHeroCard(voiceLabel = uiState.selectedVoice.label)
                 }
 
-                item {
-                    SectionLabel(title = stringResource(R.string.section_choose_role))
-                }
-
-                val rolePairs = uiState.roles.chunked(2)
-                items(rolePairs) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        pair.forEach { role ->
-                            RoleCard(
-                                role = role,
-                                selected = role.id == uiState.selectedRole.id,
-                                onClick = { onSelectRole(role) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (pair.size == 1) {
-                            CustomRoleCard(
-                                onClick = onOpenCustomRole,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                if (uiState.roles.size % 2 == 0) {
+                if (!uiState.hasConfiguredApiKey) {
                     item {
-                        CustomRoleWideRow(onClick = onOpenCustomRole)
+                        ApiKeyMissingBanner(onOpenApiKeyDialog = onOpenApiKeyDialog)
                     }
+                }
+
+                item {
+                    SectionLabel(title = stringResource(R.string.section_system_controls))
                 }
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionLabel(title = stringResource(R.string.section_practice_style))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            PracticeStyle.entries.forEach { style ->
-                                val selected = style == uiState.selectedStyle
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectStyle(style) },
-                                    label = { Text(style.label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("style_chip_${style.name.lowercase()}")
-                                )
-                            }
-                        }
-                        Text(
-                            text = uiState.selectedStyle.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        FloatingOverlayCard(
+                            isRunning = uiState.isOverlayRunning,
+                            hasOverlayPermission = uiState.capabilities.hasOverlay,
+                            onToggle = { toggleFloatingOverlay(it) }
+                        )
+                        AccessibilityControlCard(
+                            isEnabled = uiState.capabilities.hasAccessibility,
+                            onClick = onOpenAccessibilitySettings
+                        )
+                        PermissionsSummaryRow(
+                            capabilities = uiState.capabilities,
+                            onGrantPhone = ::requestPhonePermissions,
+                            onOpenBrightness = onOpenWriteSettings
                         )
                     }
                 }
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionLabel(title = stringResource(R.string.section_coach_voice))
+                        SectionLabel(title = stringResource(R.string.section_assistant_voice))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CoachVoice.entries.forEach { voice ->
+                            AssistantVoice.entries.forEach { voice ->
                                 val selected = voice == uiState.selectedVoice
                                 Surface(
                                     color = if (selected) {
@@ -319,43 +364,69 @@ fun HomeScreen(
                 }
 
                 item {
-                    SectionLabel(title = stringResource(R.string.section_recent_notes))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionLabel(title = stringResource(R.string.section_quick_commands))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            JarvisPresets.quickCommands.forEachIndexed { index, sample ->
+                                AssistChip(
+                                    onClick = { launchJarvis(sample.prompt) },
+                                    label = { Text(sample.label) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Bolt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("quick_cmd_$index")
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (uiState.sessionHistory.isEmpty()) {
+                item {
+                    SectionLabel(title = stringResource(R.string.section_recent_actions))
+                }
+
+                if (uiState.actionLogs.isEmpty()) {
                     item {
-                        EmptyNotesTipCard()
+                        EmptyActionsCard()
                     }
                 } else {
-                    items(uiState.sessionHistory, key = { it.id }) { entry ->
-                        HistoryNoteCard(
-                            entry = entry,
-                            onClick = { onInspectHistory(entry) }
-                        )
+                    items(uiState.actionLogs, key = { it.id }) { log ->
+                        ToolActionCard(log = log)
                     }
                 }
             }
         }
     }
 
-    if (uiState.showCustomRoleDialog) {
-        CustomRoleDialog(
-            onDismiss = onDismissCustomRole,
-            onConfirm = onAddCustomRole
-        )
-    }
-
-    uiState.inspectedHistoryEntry?.let { entry ->
-        PacingClarityNotesSheet(
-            notesUiState = NotesUiState.Success(entry.notes, entry.metrics),
-            onDismiss = onDismissHistory,
-            onRetry = {}
+    if (uiState.showApiKeyDialog) {
+        ApiKeySettingsDialog(
+            savedKey = uiState.savedApiKey,
+            keySource = uiState.apiKeySource,
+            promptReason = uiState.apiKeyPromptReason,
+            onDismiss = onDismissApiKeyDialog,
+            onSave = onSaveApiKey,
+            onClear = onClearApiKey
         )
     }
 }
 
 @Composable
-private fun HomeTopHeader(notesCount: Int) {
+private fun JarvisTopHeader(
+    actionsCount: Int,
+    hasConfiguredApiKey: Boolean,
+    onOpenApiKeyDialog: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -363,7 +434,8 @@ private fun HomeTopHeader(notesCount: Int) {
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.primary,
@@ -393,16 +465,35 @@ private fun HomeTopHeader(notesCount: Int) {
             }
         }
 
-        if (notesCount > 0) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(50.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (actionsCount > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = "$actionsCount actions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onOpenApiKeyDialog,
+                modifier = Modifier.testTag("api_key_settings_button")
             ) {
-                Text(
-                    text = "$notesCount reviewed",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = stringResource(R.string.cd_api_key_settings),
+                    tint = if (hasConfiguredApiKey) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                 )
             }
         }
@@ -410,41 +501,61 @@ private fun HomeTopHeader(notesCount: Int) {
 }
 
 @Composable
-private fun StudioHeroBanner() {
+private fun JarvisHeroCard(voiceLabel: String) {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = Color(0xFF0A1220),
+        border = BorderStroke(1.dp, primary.copy(alpha = 0.28f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(196.dp)
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_studio_hero_1797450814136),
-                contentDescription = stringResource(R.string.cd_hero_studio),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.12f),
-                                Color(0xFF151821).copy(alpha = 0.78f)
-                            )
-                        )
+                .height(174.dp)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF091326), Color(0xFF0E2339))
                     )
-            )
+                )
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width * 0.84f, size.height * 0.42f)
+                drawCircle(
+                    color = primary.copy(alpha = 0.16f),
+                    radius = size.height * 0.48f,
+                    center = center
+                )
+                drawCircle(
+                    color = secondary.copy(alpha = 0.35f),
+                    radius = size.height * 0.30f,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = primary.copy(alpha = 0.75f),
+                    radius = size.height * 0.14f,
+                    center = center
+                )
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Surface(
+                    color = primary.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = "DIRECT GEMINI LIVE • $voiceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFBAE6FD),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
                 Text(
                     text = stringResource(R.string.home_headline),
                     style = MaterialTheme.typography.headlineSmall,
@@ -453,8 +564,316 @@ private fun StudioHeroBanner() {
                 Text(
                     text = stringResource(R.string.home_subtitle),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.88f)
+                    color = Color.White.copy(alpha = 0.82f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingOverlayCard(
+    isRunning: Boolean,
+    hasOverlayPermission: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PictureInPictureAlt,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Floating Mic Orb",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = when {
+                        isRunning -> "Visible across apps — tap orb to wake or mute"
+                        hasOverlayPermission -> "Trigger Jarvis from anywhere on your phone"
+                        else -> "Tap switch to allow Display over other apps"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = isRunning,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag("overlay_toggle_switch")
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccessibilityControlCard(
+    isEnabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("accessibility_setup_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AccessibilityNew,
+                contentDescription = null,
+                tint = if (isEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Screen Control (Accessibility)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (isEnabled) {
+                        "Active — Jarvis can tap buttons, scroll, and navigate"
+                    } else {
+                        "Enable 'Jarvis Screen Control' to tap & scroll by voice"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                color = if (isEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                },
+                shape = RoundedCornerShape(50.dp)
+            ) {
+                Text(
+                    text = if (isEnabled) "Active" else "Enable",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isEnabled) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsSummaryRow(
+    capabilities: CapabilityStatus,
+    onGrantPhone: () -> Unit,
+    onOpenBrightness: () -> Unit
+) {
+    val phoneReady = capabilities.hasPhone && capabilities.hasSms && capabilities.hasContacts
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ActionTileButton(
+            icon = Icons.Rounded.PhoneInTalk,
+            title = if (phoneReady) "Calls & SMS Ready" else "Allow Calls/SMS",
+            active = phoneReady,
+            onClick = onGrantPhone,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("grant_phone_permissions_button")
+        )
+        ActionTileButton(
+            icon = Icons.Rounded.BrightnessMedium,
+            title = if (capabilities.hasWriteSettings) "Brightness Ready" else "Allow Brightness",
+            active = capabilities.hasWriteSettings,
+            onClick = onOpenBrightness,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("write_settings_button")
+        )
+    }
+}
+
+@Composable
+private fun ActionTileButton(
+    icon: ImageVector,
+    title: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (active) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyActionsCard() {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = CircleShape,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.TouchApp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Voice phone actions appear here",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Ask Jarvis to open apps, call or message contacts, toggle torch/Wi-Fi, search, or scroll.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolActionCard(log: ToolActionLog) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = if (log.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = if (log.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = log.toolName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = log.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = log.timestampLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApiKeyMissingBanner(onOpenApiKeyDialog: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Key,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.api_key_missing_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Text(
+                    text = stringResource(R.string.api_key_missing_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+                )
+            }
+            FilledTonalButton(
+                onClick = onOpenApiKeyDialog,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("banner_add_api_key_button")
+            ) {
+                Text(stringResource(R.string.api_key_add_action))
             }
         }
     }
@@ -470,339 +889,114 @@ private fun SectionLabel(title: String) {
 }
 
 @Composable
-private fun RoleCard(
-    role: InterviewRole,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-            }
-        ),
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("role_card_${role.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = roleIconFor(role.id),
-                            contentDescription = null,
-                            tint = if (selected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                if (selected) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Text(
-                text = role.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = role.tagline,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun CustomRoleCard(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("custom_role_button")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.cta_custom_role),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "Type any title or interview focus",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2
-            )
-        }
-    }
-}
-
-@Composable
-private fun CustomRoleWideRow(onClick: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("custom_role_button")
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.cta_custom_role),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Tailor the live coach to your exact job description",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyNotesTipCard() {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                shape = CircleShape,
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lightbulb,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Your pacing & clarity cards appear here",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Aim for 120–150 WPM and lead with your headline in the first 10 seconds.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoryNoteCard(
-    entry: PracticeNoteEntry,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("history_note_card_${entry.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${entry.roleTitle} • ${entry.styleLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(50.dp)
-                ) {
-                    Text(
-                        text = "${entry.metrics.estimatedWpm} WPM • Clarity ${entry.notes.clarityScore}/10",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Text(
-                text = entry.notes.questionAsked,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = entry.notes.pacingNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun CustomRoleDialog(
+private fun ApiKeySettingsDialog(
+    savedKey: String,
+    keySource: ApiKeySource,
+    promptReason: String?,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, focus: String) -> Unit
+    onSave: (String) -> Unit,
+    onClear: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var focus by remember { mutableStateOf("") }
+    var apiKeyDraft by remember(savedKey) { mutableStateOf(savedKey) }
+    var showKey by remember { mutableStateOf(false) }
+
+    val statusText = when (keySource) {
+        ApiKeySource.APP_SETTINGS -> "Active source: Saved in App Settings"
+        ApiKeySource.BUILD_CONFIG -> "Active source: BuildConfig.GEMINI_API_KEY"
+        ApiKeySource.NONE -> "Status: No Gemini API key configured"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.custom_role_dialog_title)) },
+        title = { Text(stringResource(R.string.api_key_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!promptReason.isNullOrBlank()) {
+                    Text(
+                        text = promptReason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Role title") },
-                    placeholder = { Text(stringResource(R.string.custom_role_hint)) },
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    label = { Text(stringResource(R.string.api_key_input_label)) },
+                    placeholder = { Text(stringResource(R.string.api_key_input_hint)) },
                     singleLine = true,
+                    visualTransformation = if (showKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = if (showKey) "Hide API key" else "Show API key"
+                            )
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("custom_role_title_input")
+                        .testTag("api_key_input")
                 )
-                OutlinedTextField(
-                    value = focus,
-                    onValueChange = { focus = it },
-                    label = { Text("Key topics (optional)") },
-                    placeholder = { Text("e.g., System architecture, mentoring") },
-                    maxLines = 2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_role_focus_input")
+                Text(
+                    text = stringResource(R.string.api_key_helper_text),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(title, focus) },
-                enabled = title.isNotBlank(),
+                onClick = { onSave(apiKeyDraft) },
+                enabled = apiKeyDraft.isNotBlank(),
                 modifier = Modifier
                     .height(48.dp)
-                    .testTag("custom_role_save_button")
+                    .testTag("save_api_key_button")
             ) {
-                Text(stringResource(R.string.action_save))
+                Text(stringResource(R.string.api_key_save))
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.height(48.dp)
-            ) {
-                Text(stringResource(R.string.action_cancel))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (savedKey.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            apiKeyDraft = ""
+                            onClear()
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("clear_api_key_button")
+                    ) {
+                        Text(stringResource(R.string.api_key_clear))
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         }
     )
-}
-
-private fun roleIconFor(roleId: String): ImageVector = when (roleId) {
-    "pm" -> Icons.Rounded.Lightbulb
-    "swe" -> Icons.Rounded.Code
-    "ux" -> Icons.Rounded.Brush
-    "data" -> Icons.Rounded.Analytics
-    "em" -> Icons.Rounded.Groups
-    "gtm" -> Icons.Rounded.RocketLaunch
-    else -> Icons.Rounded.WorkOutline
 }

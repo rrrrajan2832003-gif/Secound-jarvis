@@ -2,45 +2,48 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Warm Editorial Studio - Light Palette
-val StudioIvory = Color(0xFFFAF8F5)
-val StudioPaper = Color(0xFFF3EFE8)
-val StudioSand = Color(0xFFE9E3D8)
-val StudioInk = Color(0xFF181B22)
-val StudioSlate = Color(0xFF525866)
-val StudioOutline = Color(0xFFD6CEC2)
+// Light Palette - Crisp Aerospace Studio
+val LightBg = Color(0xFFF4F7FB)
+val LightSurface = Color(0xFFEAF0F7)
+val LightSurfaceHigh = Color(0xFFDCE5F0)
+val LightInk = Color(0xFF0F172A)
+val LightSlate = Color(0xFF475569)
+val LightOutline = Color(0xFFCBD5E1)
 
-val TerracottaPrimary = Color(0xFFD95D39)
-val TerracottaContainer = Color(0xFFFCE4DC)
-val OnTerracottaContainer = Color(0xFF5E1D0C)
+val CyanPrimaryLight = Color(0xFF0284C7)
+val CyanContainerLight = Color(0xFFDDF2FD)
+val OnCyanContainerLight = Color(0xFF073B5C)
 
-val SageSecondary = Color(0xFF2D6A4F)
-val SageContainer = Color(0xFFD8EFE4)
-val OnSageContainer = Color(0xFF0E3826)
+val TealSecondaryLight = Color(0xFF0D9488)
+val TealContainerLight = Color(0xFFD4F5F0)
+val OnTealContainerLight = Color(0xFF083D37)
 
-val AmberTertiary = Color(0xFFB4690E)
-val AmberContainer = Color(0xFFFBECD5)
-val OnAmberContainer = Color(0xFF4B2900)
+val AmberTertiaryLight = Color(0xFFB45309)
+val AmberContainerLight = Color(0xFFFEF0D6)
+val OnAmberContainerLight = Color(0xFF4A2200)
 
-val StudioError = Color(0xFFBA1A1A)
-val StudioErrorContainer = Color(0xFFFFDAD6)
+val ErrorLight = Color(0xFFDC2626)
+val ErrorContainerLight = Color(0xFFFEE2E2)
 
-// Obsidian Studio - Dark Palette
-val DarkStudioBg = Color(0xFF11141B)
-val DarkStudioSurface = Color(0xFF191D26)
-val DarkStudioCard = Color(0xFF222733)
-val DarkStudioInk = Color(0xFFF4F1EA)
-val DarkStudioMuted = Color(0xFFA7AFBF)
-val DarkStudioOutline = Color(0xFF333947)
+// Dark Palette - Obsidian & Arc-Cyan
+val DarkBg = Color(0xFF090D16)
+val DarkSurface = Color(0xFF111827)
+val DarkCard = Color(0xFF182234)
+val DarkInk = Color(0xFFF1F5F9)
+val DarkMuted = Color(0xFF94A3B8)
+val DarkOutline = Color(0xFF2B384E)
 
-val CoralPrimaryDark = Color(0xFFFF7A59)
-val CoralContainerDark = Color(0xFF5B2314)
-val OnCoralContainerDark = Color(0xFFFFDAD0)
+val ArcCyanDark = Color(0xFF38BDF8)
+val ArcCyanContainerDark = Color(0xFF0C3654)
+val OnArcCyanContainerDark = Color(0xFFBAE6FD)
 
-val MintSecondaryDark = Color(0xFF52B788)
-val MintContainerDark = Color(0xFF163D2C)
-val OnMintContainerDark = Color(0xFFB7EAD2)
+val TealDark = Color(0xFF2DD4BF)
+val TealContainerDark = Color(0xFF0E3E39)
+val OnTealContainerDark = Color(0xFF99F6E4)
 
-val GoldTertiaryDark = Color(0xFFF4A261)
-val GoldContainerDark = Color(0xFF4D2E0E)
-val OnGoldContainerDark = Color(0xFFFFDFC2)
+val AmberDark = Color(0xFFFBBF24)
+val AmberContainerDark = Color(0xFF422C06)
+val OnAmberContainerDark = Color(0xFFFDE68A)
+
+val ErrorDark = Color(0xFFF87171)
+val ErrorContainerDark = Color(0xFF45161B)

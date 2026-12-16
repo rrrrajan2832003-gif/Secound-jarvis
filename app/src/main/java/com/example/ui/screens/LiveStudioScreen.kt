@@ -40,14 +40,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -71,25 +72,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.Speaker
+import com.example.model.ToolActionLog
 import com.example.model.TranscriptTurn
 import com.example.model.VoiceSessionState
-import com.example.ui.CoachUiState
-import com.example.ui.components.PacingClarityNotesSheet
+import com.example.runtime.JarvisUiState
 
 @Composable
 fun LiveStudioScreen(
-    uiState: CoachUiState,
+    uiState: JarvisUiState,
     onToggleMute: () -> Unit,
     onEnableMicMidSession: () -> Unit,
-    onSendTypedAnswer: (String) -> Unit,
-    onRequestNotes: () -> Unit,
-    onDismissNotes: () -> Unit,
-    onNextQuestion: () -> Unit,
+    onSendTypedCommand: (String) -> Unit,
     onRetryConnection: () -> Unit,
     onEndSession: () -> Unit
 ) {
@@ -119,25 +116,24 @@ fun LiveStudioScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            StudioBottomDock(
+            AssistantBottomDock(
                 uiState = uiState,
                 showTextComposer = showTextComposer,
                 draftText = draftText,
                 onDraftChange = { draftText = it },
                 onToggleTextComposer = { showTextComposer = !showTextComposer },
                 onSendDraft = {
-                    onSendTypedAnswer(draftText)
+                    onSendTypedCommand(draftText)
                     draftText = ""
                 },
                 onToggleMute = {
-                    if (!uiState.hasMicPermission) {
+                    if (!uiState.capabilities.hasMic) {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     } else {
                         onToggleMute()
                     }
                 },
-                onRequestNotes = onRequestNotes,
-                onNextQuestion = onNextQuestion
+                onEndSession = onEndSession
             )
         }
     ) { innerPadding ->
@@ -154,12 +150,9 @@ fun LiveStudioScreen(
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                StudioTopBar(
-                    roleTitle = uiState.selectedRole.title,
-                    styleLabel = uiState.selectedStyle.label,
+                ConsoleTopBar(
+                    voiceLabel = uiState.selectedVoice.label,
                     timerSeconds = uiState.sessionTimerSeconds,
-                    estimatedWpm = uiState.estimatedWpm,
-                    speakingSeconds = uiState.speakingSeconds,
                     onEndSession = onEndSession
                 )
 
@@ -177,14 +170,16 @@ fun LiveStudioScreen(
                     )
                 }
 
-                VoicePresenceStage(
+                ArcVoiceStage(
                     sessionState = uiState.sessionState,
                     isMuted = uiState.isMuted,
                     micLevel = uiState.micLevel,
-                    coachName = uiState.selectedVoice.label
+                    assistantName = uiState.selectedVoice.label
                 )
 
-                ActiveQuestionCard(question = uiState.activeQuestion)
+                uiState.actionLogs.firstOrNull()?.let { latestAction ->
+                    LatestActionBanner(action = latestAction)
+                }
 
                 LazyColumn(
                     state = listState,
@@ -199,11 +194,11 @@ fun LiveStudioScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 20.dp),
+                                    .padding(vertical = 24.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Live transcript appears here as you and ${uiState.selectedVoice.label} talk.",
+                                    text = "Speak naturally — ask ${uiState.selectedVoice.label} to open apps, call, text, search, toggle settings, or tap & scroll.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -213,7 +208,7 @@ fun LiveStudioScreen(
                         items(uiState.transcriptTurns, key = { it.id }) { turn ->
                             TranscriptBubble(
                                 turn = turn,
-                                coachName = uiState.selectedVoice.label
+                                assistantName = uiState.selectedVoice.label
                             )
                         }
                     }
@@ -221,27 +216,12 @@ fun LiveStudioScreen(
             }
         }
     }
-
-    if (uiState.showNotesSheet) {
-        PacingClarityNotesSheet(
-            notesUiState = uiState.notesUiState,
-            onDismiss = onDismissNotes,
-            onRetry = onRequestNotes,
-            onNextQuestion = {
-                onDismissNotes()
-                onNextQuestion()
-            }
-        )
-    }
 }
 
 @Composable
-private fun StudioTopBar(
-    roleTitle: String,
-    styleLabel: String,
+private fun ConsoleTopBar(
+    voiceLabel: String,
     timerSeconds: Int,
-    estimatedWpm: Int,
-    speakingSeconds: Int,
     onEndSession: () -> Unit
 ) {
     Row(
@@ -266,14 +246,14 @@ private fun StudioTopBar(
             modifier = Modifier.weight(1f)
         ) {
             Text(
-                text = roleTitle,
+                text = voiceLabel,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = styleLabel,
+                text = "Gemini Live • Tools Enabled",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -283,13 +263,8 @@ private fun StudioTopBar(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(50.dp)
         ) {
-            val paceText = if (estimatedWpm > 0 && speakingSeconds >= 2) {
-                "${formatClock(timerSeconds)} • $estimatedWpm WPM"
-            } else {
-                formatClock(timerSeconds)
-            }
             Text(
-                text = paceText,
+                text = formatClock(timerSeconds),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -299,18 +274,18 @@ private fun StudioTopBar(
 }
 
 @Composable
-private fun VoicePresenceStage(
+private fun ArcVoiceStage(
     sessionState: VoiceSessionState,
     isMuted: Boolean,
     micLevel: Float,
-    coachName: String
+    assistantName: String
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_pulse")
+    val infiniteTransition = rememberInfiniteTransition(label = "arc_pulse")
     val ambientPulse by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "ambient_pulse"
@@ -323,18 +298,21 @@ private fun VoicePresenceStage(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val mutedColor = MaterialTheme.colorScheme.outline
 
     val orbColor = when {
         sessionState is VoiceSessionState.Error -> MaterialTheme.colorScheme.error
-        sessionState is VoiceSessionState.CoachSpeaking -> secondaryColor
+        sessionState is VoiceSessionState.ExecutingTool -> tertiaryColor
+        sessionState is VoiceSessionState.Speaking -> secondaryColor
         isMuted -> mutedColor
         else -> primaryColor
     }
 
     val statusText = when {
         sessionState is VoiceSessionState.Connecting -> stringResource(R.string.studio_status_connecting)
-        sessionState is VoiceSessionState.CoachSpeaking -> "$coachName is speaking…"
+        sessionState is VoiceSessionState.ExecutingTool -> "Running ${sessionState.toolLabel}…"
+        sessionState is VoiceSessionState.Speaking -> "$assistantName is speaking…"
         sessionState is VoiceSessionState.Thinking -> stringResource(R.string.studio_status_thinking)
         sessionState is VoiceSessionState.Error -> "Voice session paused"
         isMuted -> stringResource(R.string.studio_status_muted)
@@ -347,15 +325,17 @@ private fun VoicePresenceStage(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
-            modifier = Modifier.size(116.dp),
+            modifier = Modifier.size(124.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val baseRadius = size.minDimension * 0.28f
                 val activeBoost = when (sessionState) {
-                    is VoiceSessionState.CoachSpeaking -> ambientPulse * 18.dp.toPx()
+                    is VoiceSessionState.Speaking -> ambientPulse * 18.dp.toPx()
                     is VoiceSessionState.Listening -> if (isMuted) 0f else (smoothMic * 24.dp.toPx() + ambientPulse * 6.dp.toPx())
-                    is VoiceSessionState.Connecting, is VoiceSessionState.Thinking -> ambientPulse * 10.dp.toPx()
+                    is VoiceSessionState.Connecting,
+                    is VoiceSessionState.Thinking,
+                    is VoiceSessionState.ExecutingTool -> ambientPulse * 12.dp.toPx()
                     else -> 0f
                 }
                 drawCircle(
@@ -363,7 +343,7 @@ private fun VoicePresenceStage(
                     radius = baseRadius + activeBoost + 10.dp.toPx()
                 )
                 drawCircle(
-                    color = orbColor.copy(alpha = 0.26f),
+                    color = orbColor.copy(alpha = 0.30f),
                     radius = baseRadius + activeBoost * 0.65f,
                     style = Stroke(width = 2.dp.toPx())
                 )
@@ -375,7 +355,8 @@ private fun VoicePresenceStage(
 
             Icon(
                 imageVector = when {
-                    sessionState is VoiceSessionState.CoachSpeaking -> Icons.Rounded.GraphicEq
+                    sessionState is VoiceSessionState.ExecutingTool -> Icons.Rounded.Bolt
+                    sessionState is VoiceSessionState.Speaking -> Icons.Rounded.GraphicEq
                     isMuted -> Icons.Rounded.MicOff
                     else -> Icons.Rounded.Mic
                 },
@@ -386,7 +367,7 @@ private fun VoicePresenceStage(
         }
 
         Surface(
-            color = orbColor.copy(alpha = 0.12f),
+            color = orbColor.copy(alpha = 0.14f),
             shape = RoundedCornerShape(50.dp)
         ) {
             Text(
@@ -400,27 +381,38 @@ private fun VoicePresenceStage(
 }
 
 @Composable
-private fun ActiveQuestionCard(question: String) {
+private fun LatestActionBanner(action: ToolActionLog) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.38f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "CURRENT PROMPT",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
+            Icon(
+                imageVector = if (action.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = if (action.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(18.dp)
             )
-            Text(
-                text = question.ifBlank { "Listen for your first question…" },
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = action.toolName.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = action.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -428,7 +420,7 @@ private fun ActiveQuestionCard(question: String) {
 @Composable
 private fun TranscriptBubble(
     turn: TranscriptTurn,
-    coachName: String
+    assistantName: String
 ) {
     val isUser = turn.speaker == Speaker.USER
     Row(
@@ -454,7 +446,7 @@ private fun TranscriptBubble(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = if (isUser) "You" else "Coach $coachName",
+                    text = if (isUser) "You" else assistantName,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isUser) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -502,7 +494,7 @@ private fun MicPermissionBanner(
                     onClick = onTypeInstead,
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Text("Type Answer")
+                    Text("Type Command")
                 }
             }
         }
@@ -554,16 +546,15 @@ private fun SessionErrorBanner(
 }
 
 @Composable
-private fun StudioBottomDock(
-    uiState: CoachUiState,
+private fun AssistantBottomDock(
+    uiState: JarvisUiState,
     showTextComposer: Boolean,
     draftText: String,
     onDraftChange: (String) -> Unit,
     onToggleTextComposer: () -> Unit,
     onSendDraft: () -> Unit,
     onToggleMute: () -> Unit,
-    onRequestNotes: () -> Unit,
-    onNextQuestion: () -> Unit
+    onEndSession: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -587,7 +578,7 @@ private fun StudioBottomDock(
                     OutlinedTextField(
                         value = draftText,
                         onValueChange = onDraftChange,
-                        placeholder = { Text("Type an answer or ask the coach…") },
+                        placeholder = { Text("Type a command for ${uiState.selectedVoice.label}…") },
                         maxLines = 3,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
@@ -617,7 +608,7 @@ private fun StudioBottomDock(
                     .fillMaxWidth()
                     .widthIn(max = 600.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 IconButton(
                     onClick = onToggleTextComposer,
@@ -647,55 +638,32 @@ private fun StudioBottomDock(
                     ),
                     contentPadding = PaddingValues(0.dp),
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(60.dp)
                         .testTag("mic_toggle_button")
                 ) {
                     Icon(
                         imageVector = if (uiState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         contentDescription = stringResource(R.string.cd_mic_toggle),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Button(
-                    onClick = onRequestNotes,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("get_notes_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Pacing & Clarity",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.size(26.dp)
                     )
                 }
 
                 FilledTonalButton(
-                    onClick = onNextQuestion,
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    onClick = onEndSession,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
                     modifier = Modifier
-                        .height(52.dp)
-                        .testTag("next_question_button")
+                        .size(52.dp)
+                        .testTag("end_voice_dock_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = stringResource(R.string.action_next_question),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Rounded.CallEnd,
+                        contentDescription = stringResource(R.string.cd_end_session),
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

@@ -6,63 +6,73 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.configureAppCheck
-import com.example.ui.CoachViewModel
+import com.example.ui.JarvisViewModel
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LiveStudioScreen
-import com.example.ui.theme.CadenceTheme
+import com.example.ui.theme.JarvisTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure Firebase App Check with launch intent before rendering UI or creating ViewModels
-        configureAppCheck(this, intent)
-
         enableEdgeToEdge()
         setContent {
-            CadenceTheme {
-                CadenceApp()
+            JarvisTheme {
+                JarvisApp()
             }
         }
     }
 }
 
 @Composable
-fun CadenceApp(viewModel: CoachViewModel = viewModel()) {
+fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshCapabilities()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Crossfade(
-        targetState = uiState.isStudioActive,
+        targetState = uiState.isConsoleActive,
         label = "screen_transition"
-    ) { inStudio ->
-        if (inStudio) {
+    ) { inConsole ->
+        if (inConsole) {
             LiveStudioScreen(
                 uiState = uiState,
                 onToggleMute = viewModel::toggleMute,
                 onEnableMicMidSession = viewModel::enableMicrophoneMidSession,
-                onSendTypedAnswer = viewModel::sendTypedAnswer,
-                onRequestNotes = viewModel::requestPacingAndClarityNotes,
-                onDismissNotes = viewModel::dismissNotesSheet,
-                onNextQuestion = viewModel::askNextQuestion,
-                onRetryConnection = { viewModel.startPracticeSession(uiState.hasMicPermission) },
-                onEndSession = viewModel::endPracticeSession
+                onSendTypedCommand = viewModel::sendTypedCommand,
+                onRetryConnection = { viewModel.startVoiceSession(uiState.capabilities.hasMic) },
+                onEndSession = viewModel::endVoiceSession
             )
         } else {
             HomeScreen(
                 uiState = uiState,
-                onSelectRole = viewModel::selectRole,
-                onOpenCustomRole = viewModel::openCustomRoleDialog,
-                onDismissCustomRole = viewModel::dismissCustomRoleDialog,
-                onAddCustomRole = viewModel::addCustomRole,
-                onSelectStyle = viewModel::selectStyle,
                 onSelectVoice = viewModel::selectVoice,
-                onStartPractice = viewModel::startPracticeSession,
-                onInspectHistory = viewModel::inspectHistoryEntry,
-                onDismissHistory = viewModel::dismissHistoryEntry
+                onStartVoice = viewModel::startVoiceSession,
+                onStartOverlay = viewModel::startFloatingOverlay,
+                onStopOverlay = viewModel::stopFloatingOverlay,
+                onOpenOverlaySettings = viewModel::openOverlaySettings,
+                onOpenWriteSettings = viewModel::openWriteSettings,
+                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                onRefreshCapabilities = viewModel::refreshCapabilities,
+                onOpenApiKeyDialog = { viewModel.openApiKeyDialog() },
+                onDismissApiKeyDialog = viewModel::dismissApiKeyDialog,
+                onSaveApiKey = viewModel::saveApiKey,
+                onClearApiKey = viewModel::clearApiKey
             )
         }
     }

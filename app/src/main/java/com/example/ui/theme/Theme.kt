@@ -10,61 +10,63 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val StudioLightColorScheme = lightColorScheme(
-    primary = TerracottaPrimary,
+private val JarvisLightColorScheme = lightColorScheme(
+    primary = CyanPrimaryLight,
     onPrimary = Color.White,
-    primaryContainer = TerracottaContainer,
-    onPrimaryContainer = OnTerracottaContainer,
-    secondary = SageSecondary,
+    primaryContainer = CyanContainerLight,
+    onPrimaryContainer = OnCyanContainerLight,
+    secondary = TealSecondaryLight,
     onSecondary = Color.White,
-    secondaryContainer = SageContainer,
-    onSecondaryContainer = OnSageContainer,
-    tertiary = AmberTertiary,
+    secondaryContainer = TealContainerLight,
+    onSecondaryContainer = OnTealContainerLight,
+    tertiary = AmberTertiaryLight,
     onTertiary = Color.White,
-    tertiaryContainer = AmberContainer,
-    onTertiaryContainer = OnAmberContainer,
-    background = StudioIvory,
-    onBackground = StudioInk,
-    surface = StudioIvory,
-    onSurface = StudioInk,
-    surfaceVariant = StudioPaper,
-    onSurfaceVariant = StudioSlate,
+    tertiaryContainer = AmberContainerLight,
+    onTertiaryContainer = OnAmberContainerLight,
+    background = LightBg,
+    onBackground = LightInk,
+    surface = LightBg,
+    onSurface = LightInk,
+    surfaceVariant = LightSurface,
+    onSurfaceVariant = LightSlate,
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = StudioPaper,
-    surfaceContainer = StudioPaper,
-    surfaceContainerHigh = StudioSand,
-    outline = StudioOutline,
-    error = StudioError,
-    errorContainer = StudioErrorContainer,
+    surfaceContainerLow = LightSurface,
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = LightSurfaceHigh,
+    outline = LightOutline,
+    error = ErrorLight,
+    errorContainer = ErrorContainerLight,
 )
 
-private val StudioDarkColorScheme = darkColorScheme(
-    primary = CoralPrimaryDark,
-    onPrimary = Color(0xFF2B0B03),
-    primaryContainer = CoralContainerDark,
-    onPrimaryContainer = OnCoralContainerDark,
-    secondary = MintSecondaryDark,
-    onSecondary = Color(0xFF042417),
-    secondaryContainer = MintContainerDark,
-    onSecondaryContainer = OnMintContainerDark,
-    tertiary = GoldTertiaryDark,
-    onTertiary = Color(0xFF2B1702),
-    tertiaryContainer = GoldContainerDark,
-    onTertiaryContainer = OnGoldContainerDark,
-    background = DarkStudioBg,
-    onBackground = DarkStudioInk,
-    surface = DarkStudioBg,
-    onSurface = DarkStudioInk,
-    surfaceVariant = DarkStudioSurface,
-    onSurfaceVariant = DarkStudioMuted,
-    surfaceContainerLowest = DarkStudioBg,
-    surfaceContainerLow = DarkStudioSurface,
-    surfaceContainer = DarkStudioCard,
-    surfaceContainerHigh = DarkStudioCard,
-    outline = DarkStudioOutline,
+private val JarvisDarkColorScheme = darkColorScheme(
+    primary = ArcCyanDark,
+    onPrimary = Color(0xFF041D2D),
+    primaryContainer = ArcCyanContainerDark,
+    onPrimaryContainer = OnArcCyanContainerDark,
+    secondary = TealDark,
+    onSecondary = Color(0xFF042622),
+    secondaryContainer = TealContainerDark,
+    onSecondaryContainer = OnTealContainerDark,
+    tertiary = AmberDark,
+    onTertiary = Color(0xFF2B1800),
+    tertiaryContainer = AmberContainerDark,
+    onTertiaryContainer = OnAmberContainerDark,
+    background = DarkBg,
+    onBackground = DarkInk,
+    surface = DarkBg,
+    onSurface = DarkInk,
+    surfaceVariant = DarkSurface,
+    onSurfaceVariant = DarkMuted,
+    surfaceContainerLowest = DarkBg,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkCard,
+    surfaceContainerHigh = DarkCard,
+    outline = DarkOutline,
+    error = ErrorDark,
+    errorContainer = ErrorContainerDark,
 )
 
-private val CadenceShapes = Shapes(
+private val JarvisShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(24.dp),
@@ -72,16 +74,16 @@ private val CadenceShapes = Shapes(
 )
 
 @Composable
-fun CadenceTheme(
+fun JarvisTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) StudioDarkColorScheme else StudioLightColorScheme
+    val colorScheme = if (darkTheme) JarvisDarkColorScheme else JarvisLightColorScheme
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = CadenceTypography,
-        shapes = CadenceShapes,
+        shapes = JarvisShapes,
         content = content
     )
 }

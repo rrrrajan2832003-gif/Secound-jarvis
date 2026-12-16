@@ -1,6 +1,6 @@
 {
-  "name": "Cadence",
-  "description": "Friendly live-voice interview practice coach with role selection and concise pacing and clarity notes.",
+  "name": "Jarvis",
+  "description": "Personal AI voice assistant powered by Gemini Live API with voice-activated phone tools, accessibility screen control, and a floating mic overlay.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
