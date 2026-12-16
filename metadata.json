@@ -1,0 +1,6 @@
+{
+  "name": "Cadence",
+  "description": "Friendly live-voice interview practice coach with role selection and concise pacing and clarity notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

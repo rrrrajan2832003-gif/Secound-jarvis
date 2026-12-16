@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Cadence</string>
+    <string name="app_tagline">Friendly Voice Interview Coach</string>
+    <string name="home_headline">Practice out loud.\nSound like your best self.</string>
+    <string name="home_subtitle">Pick a role, speak naturally with your live voice coach, and get crisp pacing and clarity notes after every answer.</string>
+    <string name="section_choose_role">Choose your target role</string>
+    <string name="section_practice_style">Session focus</string>
+    <string name="section_coach_voice">Coach voice</string>
+    <string name="section_recent_notes">Recent practice notes</string>
+    <string name="cta_start_live">Start Live Practice</string>
+    <string name="cta_custom_role">Custom role</string>
+    <string name="custom_role_dialog_title">Practice any role</string>
+    <string name="custom_role_hint">e.g., Staff iOS Engineer, Biotech PM</string>
+    <string name="action_save">Use Role</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_end_session">End</string>
+    <string name="action_get_notes">Get Pacing &amp; Clarity Notes</string>
+    <string name="action_next_question">Next Question</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_close">Done</string>
+    <string name="mic_permission_needed">Microphone access lets you answer out loud in real time. You can enable it anytime or type answers below.</string>
+    <string name="studio_status_connecting">Connecting to live voice coach…</string>
+    <string name="studio_status_listening">Listening — speak naturally</string>
+    <string name="studio_status_speaking">Coach is speaking…</string>
+    <string name="studio_status_muted">Mic muted — tap to resume speaking</string>
+    <string name="studio_status_thinking">Wrapping up response…</string>
+    <string name="notes_sheet_title">Pacing &amp; Clarity Notes</string>
+    <string name="notes_loading">Reviewing your pacing and clarity…</string>
+    <string name="cd_hero_studio">Warm acoustic practice studio illustration</string>
+    <string name="cd_mic_toggle">Toggle microphone mute</string>
+    <string name="cd_end_session">End practice session</string>
+    <string name="cd_type_toggle">Toggle text answer input</string>
+    <string name="cd_send_text">Send typed response</string>
+    <string name="cd_back">Navigate back</string>
+</resources>
