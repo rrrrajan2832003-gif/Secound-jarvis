@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,16 +9,23 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -43,12 +51,17 @@ class FloatingMicService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var runtime: JarvisRuntime
     private var windowManager: WindowManager? = null
-    private var pandaView: PandaOverlayView? = null
-    private var pandaLayoutParams: WindowManager.LayoutParams? = null
+
+    private var rootContainer: LinearLayout? = null
+    private var avatarView: FloatingAvatarView? = null
+    private var captionButtonView: TextView? = null
+    private var captionBannerView: TextView? = null
+    private var overlayLayoutParams: WindowManager.LayoutParams? = null
+
     private var stateObserverJob: Job? = null
     private var wakeDetector: WakeWordDetector? = null
+    private var partialWakeLock: PowerManager.WakeLock? = null
     private var isOverlayAttached = false
-    private var lastCompactMode: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,8 +89,10 @@ class FloatingMicService : Service() {
 
         wakeDetector = WakeWordDetector(
             context = this,
-            onWakeDetected = { inlineCommand ->
-                runtime.wakeFromBackground(inlineCommand)
+            onWakeDetected = {
+                serviceScope.launch(Dispatchers.Main.immediate) {
+                    handleWakeWordTriggered()
+                }
             },
             onListeningStateChanged = { listening ->
                 runtime.setWakeWordListening(listening)
@@ -88,8 +103,9 @@ class FloatingMicService : Service() {
 
         stateObserverJob = serviceScope.launch {
             runtime.uiState.collect { state ->
+                syncWakeLock(state)
                 syncWakeWordDetector(state)
-                syncPandaOverlay(state)
+                syncFloatingOverlay(state)
                 updateNotification(state)
             }
         }
@@ -120,17 +136,72 @@ class FloatingMicService : Service() {
         return START_STICKY
     }
 
+    private fun handleWakeWordTriggered() {
+        wakeScreenOverLockIfNeeded()
+        runtime.wakeFromBackground(inlineCommand = null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenOverLockIfNeeded() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isScreenOff = pm != null && !pm.isInteractive
+        val isLocked = km?.isKeyguardLocked == true
+
+        if (isScreenOff || isLocked) {
+            runCatching {
+                val wakeLock = pm?.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "Jarvis:LockScreenWake"
+                )
+                wakeLock?.acquire(8_000L)
+            }.onFailure {
+                Log.w(TAG, "Screen wake lock failed", it)
+            }
+
+            // Launch MainActivity with showWhenLocked=true & turnScreenOn=true so Jarvis replies over lock screen
+            val lockIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                )
+                putExtra(EXTRA_LOCK_SCREEN_WAKE, true)
+            }
+            runCatching { startActivity(lockIntent) }
+        }
+    }
+
+    private fun syncWakeLock(state: JarvisUiState) {
+        val needsLock = (state.isWakeWordEnabled || state.isVoiceSessionActive) && state.capabilities.hasMic
+        if (needsLock) {
+            if (partialWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                partialWakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "Jarvis:WakeWordCpuLock"
+                )
+            }
+            if (partialWakeLock?.isHeld == false) {
+                runCatching { partialWakeLock?.acquire(60 * 60 * 1000L) }
+            }
+        } else {
+            if (partialWakeLock?.isHeld == true) {
+                runCatching { partialWakeLock?.release() }
+            }
+        }
+    }
+
     private fun syncWakeWordDetector(state: JarvisUiState) {
         val detector = wakeDetector ?: return
-        val shouldDetectWakeWord = state.isWakeWordEnabled &&
+        val shouldListenForWake = state.isWakeWordEnabled &&
             !state.isVoiceSessionActive &&
-            state.capabilities.hasMic &&
-            state.hasConfiguredApiKey
+            state.capabilities.hasMic
 
-        if (shouldDetectWakeWord) {
-            if (!state.isWakeWordListening) {
-                detector.start()
-            }
+        if (shouldListenForWake) {
+            detector.start()
         } else if (state.isVoiceSessionActive) {
             detector.pause()
         } else {
@@ -138,32 +209,71 @@ class FloatingMicService : Service() {
         }
     }
 
-    private fun syncPandaOverlay(state: JarvisUiState) {
+    private fun syncFloatingOverlay(state: JarvisUiState) {
         val canDraw = Settings.canDrawOverlays(this)
-        val shouldShowFullPanda = canDraw && (
-            state.isBackgroundSession ||
-                (state.isVoiceSessionActive && !state.isAppInForeground) ||
-                (state.sessionState is VoiceSessionState.ExecutingTool && !state.isAppInForeground)
-            )
-        val shouldShowCompactOrb = canDraw && state.isFloatingOrbEnabled && !shouldShowFullPanda
+        val shouldShow = canDraw && (state.isFloatingOverlayVisible || state.isFloatingOrbEnabled)
 
-        if (!shouldShowFullPanda && !shouldShowCompactOrb) {
-            detachPandaOverlay()
+        if (!shouldShow) {
+            detachOverlay()
             return
         }
 
-        val compactIdle = !shouldShowFullPanda && shouldShowCompactOrb
-        attachOrUpdatePandaOverlay(state, compactIdle)
+        attachOrUpdateOverlay(state)
     }
 
-    private fun attachOrUpdatePandaOverlay(state: JarvisUiState, compactIdle: Boolean) {
+    private fun attachOrUpdateOverlay(state: JarvisUiState) {
         val wm = windowManager ?: return
         val density = resources.displayMetrics.density
 
-        val modeChanged = !isOverlayAttached || lastCompactMode != compactIdle
-
         if (!isOverlayAttached) {
-            val view = PandaOverlayView(this)
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+
+            // Strictly fixed 68dp x 68dp avatar view
+            val fixedSizePx = (68f * density).toInt()
+            val avatar = FloatingAvatarView(this)
+            container.addView(avatar, LinearLayout.LayoutParams(fixedSizePx, fixedSizePx))
+
+            // Dedicated Hindi Devanagari Caption (CC / हिंदी) toggle button neatly below avatar
+            val ccBtn = TextView(this).apply {
+                textSize = 10.5f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+                setOnClickListener {
+                    runtime.toggleHindiCaptions()
+                }
+            }
+            val ccParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (4 * density).toInt()
+            }
+            container.addView(ccBtn, ccParams)
+
+            // Compact Devanagari / live subtitle strip neatly below toggle when active
+            val captionStrip = TextView(this).apply {
+                textSize = 11f
+                setTextColor(Color.parseColor("#E0F7FA"))
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = (210 * density).toInt()
+                setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
+                background = createPillBackground("#050B14", "#00E5FF", 12f * density)
+                visibility = View.GONE
+            }
+            val stripParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (4 * density).toInt()
+            }
+            container.addView(captionStrip, stripParams)
+
             val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
@@ -179,73 +289,76 @@ class FloatingMicService : Service() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                if (compactIdle) {
-                    gravity = Gravity.TOP or Gravity.END
-                    x = (16 * density).toInt()
-                    y = (88 * density).toInt()
-                } else {
-                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    x = 0
-                    y = (36 * density).toInt()
-                }
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = (28 * density).toInt()
             }
 
-            setupDragAndTap(view, wm, params)
+            setupDragAndTap(avatar, container, wm, params)
+
             runCatching {
-                wm.addView(view, params)
-                pandaView = view
-                pandaLayoutParams = params
+                wm.addView(container, params)
+                rootContainer = container
+                avatarView = avatar
+                captionButtonView = ccBtn
+                captionBannerView = captionStrip
+                overlayLayoutParams = params
                 isOverlayAttached = true
-                lastCompactMode = compactIdle
-                view.startAnimationLoop()
+                avatar.startAnimationLoop()
             }.onFailure {
-                Log.w(TAG, "Failed to attach Panda overlay", it)
-            }
-        } else if (lastCompactMode != compactIdle) {
-            val view = pandaView
-            val params = pandaLayoutParams
-            if (view != null && params != null) {
-                if (compactIdle) {
-                    params.gravity = Gravity.TOP or Gravity.END
-                    params.x = (16 * density).toInt()
-                    params.y = (88 * density).toInt()
-                } else {
-                    params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    params.x = 0
-                    params.y = (36 * density).toInt()
-                }
-                lastCompactMode = compactIdle
-                runCatching { wm.updateViewLayout(view, params) }
+                Log.w(TAG, "Failed to attach floating overlay", it)
             }
         }
 
-        val badgeLabel = when (val s = state.sessionState) {
-            is VoiceSessionState.Connecting -> "WAKING UP"
-            is VoiceSessionState.ExecutingTool -> s.toolLabel
-            is VoiceSessionState.Speaking -> "SPEAKING"
-            is VoiceSessionState.Thinking -> "THINKING"
-            is VoiceSessionState.Error -> "OFFLINE"
-            is VoiceSessionState.Listening -> if (state.isMuted) "MUTED" else "LISTENING"
-            VoiceSessionState.Idle -> state.lastActionSummary ?: "JARVIS"
-        }
+        avatarView?.updateState(
+            style = state.avatarStyle,
+            state = state.sessionState,
+            muted = state.isMuted,
+            level = state.combinedAudioLevel
+        )
 
-        pandaView?.apply {
-            visibility = View.VISIBLE
-            updateState(
-                state = state.sessionState,
-                muted = state.isMuted,
-                level = state.combinedAudioLevel,
-                badgeLabel = badgeLabel,
-                compactIdle = compactIdle
+        captionButtonView?.apply {
+            val on = state.hindiCaptionEnabled
+            text = if (on) "CC हिंदी • ON" else "CC हिंदी"
+            setTextColor(if (on) Color.parseColor("#050B14") else Color.parseColor("#00E5FF"))
+            background = createPillBackground(
+                fillHex = if (on) "#00E5FF" else "#0A1424",
+                strokeHex = "#00E5FF",
+                cornerRadiusPx = 14f * density
             )
-            if (modeChanged) {
-                requestLayout()
+        }
+
+        captionBannerView?.apply {
+            val captionText = when {
+                state.hindiCaptionEnabled && state.liveAssistantSubtitle.isNotBlank() ->
+                    state.liveAssistantSubtitle
+                state.hindiCaptionEnabled && state.liveUserSubtitle.isNotBlank() ->
+                    state.liveUserSubtitle
+                !state.lastActionSummary.isNullOrBlank() && state.isVoiceSessionActive ->
+                    state.lastActionSummary
+                else -> ""
+            }
+            if (captionText.isNotBlank()) {
+                text = captionText
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
             }
         }
     }
 
+    private fun createPillBackground(fillHex: String, strokeHex: String, cornerRadiusPx: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusPx
+            setColor(Color.parseColor(fillHex))
+            setStroke((1.2f * resources.displayMetrics.density).toInt(), Color.parseColor(strokeHex))
+        }
+    }
+
     private fun setupDragAndTap(
-        view: PandaOverlayView,
+        tapTarget: View,
+        container: View,
         wm: WindowManager,
         params: WindowManager.LayoutParams
     ) {
@@ -257,7 +370,7 @@ class FloatingMicService : Service() {
         var downTimeMs = 0L
         var moved = false
 
-        view.setOnTouchListener { _, event ->
+        tapTarget.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -274,10 +387,9 @@ class FloatingMicService : Service() {
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         moved = true
                     }
-                    val horizontalSign = if ((params.gravity and Gravity.END) == Gravity.END) -1 else 1
-                    params.x = initialX + dx * horizontalSign
+                    params.x = initialX + dx
                     params.y = initialY + dy
-                    runCatching { wm.updateViewLayout(view, params) }
+                    runCatching { wm.updateViewLayout(container, params) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -299,16 +411,18 @@ class FloatingMicService : Service() {
         }
     }
 
-    private fun detachPandaOverlay() {
+    private fun detachOverlay() {
         if (!isOverlayAttached) return
-        pandaView?.let { view ->
-            view.stopAnimationLoop()
+        avatarView?.stopAnimationLoop()
+        rootContainer?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
-        pandaView = null
-        pandaLayoutParams = null
+        rootContainer = null
+        avatarView = null
+        captionButtonView = null
+        captionBannerView = null
+        overlayLayoutParams = null
         isOverlayAttached = false
-        lastCompactMode = null
     }
 
     private fun openMainApp() {
@@ -371,9 +485,9 @@ class FloatingMicService : Service() {
         )
 
         val statusLine = when {
-            isActive && isMuted -> "J.A.R.V.I.S. active (mic muted). Tap Panda to resume."
+            isActive && isMuted -> "J.A.R.V.I.S. active (mic muted). Tap avatar to resume."
             isActive -> "J.A.R.V.I.S. is listening & ready for commands."
-            isWakeWordListening -> "Standby — say \"Jarvis\" or \"Hey Jarvis\" anytime."
+            isWakeWordListening -> "Silent standby — say \"Jarvis\" anytime (even locked)."
             else -> getString(R.string.overlay_notification_body)
         }
 
@@ -395,11 +509,15 @@ class FloatingMicService : Service() {
     }
 
     override fun onDestroy() {
-        wakeDetector?.stop()
+        wakeDetector?.destroy()
         wakeDetector = null
         stateObserverJob?.cancel()
         serviceScope.cancel()
-        detachPandaOverlay()
+        if (partialWakeLock?.isHeld == true) {
+            runCatching { partialWakeLock?.release() }
+        }
+        partialWakeLock = null
+        detachOverlay()
         runtime.setWakeWordListening(false)
         runtime.setServiceRunning(false)
         super.onDestroy()
@@ -410,6 +528,7 @@ class FloatingMicService : Service() {
         const val ACTION_TOGGLE_MUTE = "com.example.service.TOGGLE_FLOATING_MIC"
         const val ACTION_END_VOICE = "com.example.service.END_VOICE"
         const val ACTION_REFRESH = "com.example.service.REFRESH_SERVICE"
+        const val EXTRA_LOCK_SCREEN_WAKE = "extra_lock_screen_wake"
 
         fun syncService(context: Context, shouldRun: Boolean) {
             if (shouldRun) {

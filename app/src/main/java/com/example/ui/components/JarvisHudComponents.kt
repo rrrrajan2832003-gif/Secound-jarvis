@@ -11,26 +11,24 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
@@ -53,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +66,7 @@ import com.example.ui.theme.HudElectricBlue
 import com.example.ui.theme.HudError
 import com.example.ui.theme.HudMintTeal
 import com.example.ui.theme.HudPanelNavy
+import com.example.ui.theme.HudVoidBlack
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -135,7 +135,7 @@ fun JarvisCircularHudRing(
     uiState: JarvisUiState,
     onRingClick: () -> Unit,
     modifier: Modifier = Modifier,
-    ringSize: Dp = 232.dp
+    ringSize: Dp = 224.dp
 ) {
     val transition = rememberInfiniteTransition(label = "hud_ring")
     val outerAngle by transition.animateFloat(
@@ -189,7 +189,7 @@ fun JarvisCircularHudRing(
         is VoiceSessionState.Thinking -> "THINKING"
         is VoiceSessionState.Error -> "RETRY"
         is VoiceSessionState.Listening -> if (uiState.isMuted) "MUTED" else "LISTENING"
-        VoiceSessionState.Idle -> if (uiState.isWakeWordListening) "WAKE READY" else "TAP TO SPEAK"
+        VoiceSessionState.Idle -> if (uiState.isWakeWordListening) "SILENT WAKE" else "TAP TO SPEAK"
     }
 
     val centerIcon = when {
@@ -216,7 +216,6 @@ fun JarvisCircularHudRing(
             val center = Offset(cx, cy)
             val maxR = size.minDimension / 2f
 
-            // Ambient radial reactor aura
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -231,7 +230,6 @@ fun JarvisCircularHudRing(
                 center = center
             )
 
-            // Outer tick ring (48 radial ticks)
             val tickOuterR = maxR * 0.94f
             for (i in 0 until 48) {
                 val theta = (i * 7.5f + outerAngle * 0.2f) * (PI / 180.0)
@@ -252,7 +250,6 @@ fun JarvisCircularHudRing(
                 )
             }
 
-            // Segmented rotating HUD arcs
             val outerArcR = maxR * 0.82f
             val outerArcSize = Size(outerArcR * 2f, outerArcR * 2f)
             val outerTopLeft = Offset(cx - outerArcR, cy - outerArcR)
@@ -283,7 +280,6 @@ fun JarvisCircularHudRing(
                 )
             }
 
-            // 24-band live audio frequency waveform radiating around core ring
             val waveBaseR = maxR * 0.48f
             val maxWaveSpike = maxR * 0.19f
             val bandCount = bands.size.coerceAtLeast(24)
@@ -308,14 +304,10 @@ fun JarvisCircularHudRing(
                 )
             }
 
-            // Inner glowing core circle
             val coreR = maxR * 0.41f + smoothLevel * 4.dp.toPx()
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        HudPanelNavy,
-                        HudDeepNavy
-                    ),
+                    colors = listOf(HudPanelNavy, HudDeepNavy),
                     center = center,
                     radius = coreR
                 ),
@@ -360,42 +352,99 @@ fun HudLiveSubtitlesPanel(
     assistantSubtitle: String,
     lastActionSummary: String?,
     isVoiceActive: Boolean,
+    hindiCaptionEnabled: Boolean,
+    autoHideRemaining: Int?,
+    onToggleHindiCaption: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = HudDeepNavy.copy(alpha = 0.92f),
+        color = HudDeepNavy.copy(alpha = 0.94f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.32f)),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hindiCaptionEnabled) HudMintTeal.copy(alpha = 0.55f) else HudCyan.copy(alpha = 0.32f)
+        ),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (!lastActionSummary.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        tint = HudAmber,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = lastActionSummary,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HudAmber,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!lastActionSummary.isNullOrBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = HudAmber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = lastActionSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HudAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (autoHideRemaining != null) {
+                        Text(
+                            text = "AUTO-HIDE ${autoHideRemaining}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HudMintTeal
+                        )
+                    } else {
+                        Text(
+                            text = if (hindiCaptionEnabled) "हिंदी कैप्शन सक्रिय" else "LIVE SUBTITLES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hindiCaptionEnabled) HudMintTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Dedicated Hindi Devanagari Caption (CC / हिंदी) Toggle Button
+                Surface(
+                    color = if (hindiCaptionEnabled) HudCyan else HudPanelNavy,
+                    shape = RoundedCornerShape(50.dp),
+                    border = BorderStroke(1.dp, HudCyan),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(50.dp))
+                        .clickable(onClick = onToggleHindiCaption)
+                        .testTag("hud_hindi_caption_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ClosedCaption,
+                            contentDescription = "Toggle Hindi Devanagari Captions",
+                            tint = if (hindiCaptionEnabled) HudVoidBlack else HudCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (hindiCaptionEnabled) "हिंदी ON" else "CC हिंदी",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hindiCaptionEnabled) HudVoidBlack else HudCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
             if (userSubtitle.isNotBlank()) {
+                val userPrefix = if (hindiCaptionEnabled) "आप:" else "YOU:"
                 Text(
-                    text = "YOU: $userSubtitle",
+                    text = "$userPrefix $userSubtitle",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -403,10 +452,13 @@ fun HudLiveSubtitlesPanel(
                 )
             }
 
+            val jarvisPrefix = if (hindiCaptionEnabled) "जार्विस:" else "J.A.R.V.I.S.:"
             val jarvisLine = when {
-                assistantSubtitle.isNotBlank() -> "J.A.R.V.I.S.: $assistantSubtitle"
+                assistantSubtitle.isNotBlank() -> "$jarvisPrefix $assistantSubtitle"
+                isVoiceActive && hindiCaptionEnabled -> "जार्विस: जी सर, बोलिए। सुन रहा हूँ…"
                 isVoiceActive -> "J.A.R.V.I.S.: Listening in English & Hinglish…"
-                else -> "J.A.R.V.I.S.: Systems armed. Tap Speak or say \"Jarvis\"."
+                hindiCaptionEnabled -> "जार्विस: सिस्टम तैयार है। बोलने के लिए टैप करें या \"जार्विस\" कहें।"
+                else -> "J.A.R.V.I.S.: Silent standby armed. Tap Speak or say \"Jarvis\"."
             }
             Text(
                 text = jarvisLine,
@@ -440,7 +492,7 @@ fun HudSystemStatusBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 StatusMetric(
@@ -455,7 +507,7 @@ fun HudSystemStatusBar(
                 )
                 StatusMetric(
                     icon = Icons.Rounded.Hearing,
-                    text = if (uiState.isWakeWordEnabled) "WAKE ON" else "STANDBY",
+                    text = if (uiState.isWakeWordEnabled) "SILENT WAKE" else "STANDBY",
                     tint = if (uiState.isWakeWordEnabled) HudMintTeal else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -478,7 +530,7 @@ fun HudSystemStatusBar(
                 }
             } else {
                 Text(
-                    text = "SYS NOMINAL",
+                    text = uiState.avatarStyle.displayName.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

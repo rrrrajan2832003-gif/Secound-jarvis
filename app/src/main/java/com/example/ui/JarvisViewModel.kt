@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import com.example.model.AssistantVoice
+import com.example.model.AvatarStyle
 import com.example.runtime.JarvisRuntime
 import com.example.runtime.JarvisUiState
 import com.example.service.FloatingMicService
@@ -26,6 +27,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectVoice(voice: AssistantVoice) {
         runtime.selectVoice(voice)
+    }
+
+    fun selectAvatarStyle(style: AvatarStyle) {
+        runtime.selectAvatarStyle(style)
+    }
+
+    fun toggleHindiCaptions() {
+        runtime.toggleHindiCaptions()
     }
 
     fun openApiKeyDialog(reason: String? = null) {

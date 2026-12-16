@@ -11,6 +11,8 @@ object JarvisToolsSchema {
             .put(makePhoneCallDeclaration())
             .put(sendMessageDeclaration())
             .put(controlDeviceSettingDeclaration())
+            .put(controlMediaDeclaration())
+            .put(getDeviceStatusDeclaration())
             .put(searchWebDeclaration())
             .put(tapScreenDeclaration())
             .put(scrollScreenDeclaration())
@@ -38,7 +40,7 @@ object JarvisToolsSchema {
 
     private fun makePhoneCallDeclaration(): JSONObject = functionDecl(
         name = "make_phone_call",
-        description = "Call a contact by name or phone number.",
+        description = "Call a contact by name or phone number immediately (works hands-free even on lock screen).",
         properties = JSONObject().apply {
             put(
                 "contact_or_number",
@@ -92,6 +94,28 @@ object JarvisToolsSchema {
             )
         },
         required = listOf("setting", "action")
+    )
+
+    private fun controlMediaDeclaration(): JSONObject = functionDecl(
+        name = "control_media",
+        description = "Control music and media playback directly (works on lock screen): play, pause, play_pause, next track, previous track, or stop.",
+        properties = JSONObject().apply {
+            put(
+                "action",
+                enumProp(
+                    "Media transport command.",
+                    listOf("play", "pause", "play_pause", "next", "previous", "stop")
+                )
+            )
+        },
+        required = listOf("action")
+    )
+
+    private fun getDeviceStatusDeclaration(): JSONObject = functionDecl(
+        name = "get_device_status",
+        description = "Read current battery percentage, charging status, current local time, date, and network status directly from the phone.",
+        properties = JSONObject(),
+        required = emptyList()
     )
 
     private fun searchWebDeclaration(): JSONObject = functionDecl(

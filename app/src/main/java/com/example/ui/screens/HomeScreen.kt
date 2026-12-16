@@ -31,15 +31,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Key
@@ -54,7 +57,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -96,6 +99,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ai.ApiKeySource
 import com.example.model.AssistantVoice
+import com.example.model.AvatarStyle
 import com.example.model.CapabilityStatus
 import com.example.model.JarvisPresets
 import com.example.model.QuickCommandSample
@@ -120,6 +124,8 @@ import com.example.ui.theme.HudVoidBlack
 fun HomeScreen(
     uiState: JarvisUiState,
     onSelectVoice: (AssistantVoice) -> Unit,
+    onSelectAvatarStyle: (AvatarStyle) -> Unit,
+    onToggleHindiCaptions: () -> Unit,
     onStartVoice: (micGranted: Boolean, openConsole: Boolean, initialPrompt: String?) -> Unit,
     onToggleMute: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
@@ -199,8 +205,8 @@ fun HomeScreen(
     }
 
     fun launchSpeak(initialPrompt: String? = null, openConsole: Boolean = false) {
-        if (!uiState.hasConfiguredApiKey) {
-            onStartVoice(false, openConsole, initialPrompt)
+        if (!uiState.hasConfiguredApiKey && initialPrompt == null) {
+            onStartVoice(false, openConsole, null)
             return
         }
         if (uiState.isVoiceSessionActive && initialPrompt == null) {
@@ -222,10 +228,6 @@ fun HomeScreen(
     }
 
     fun launchBriefing() {
-        if (!uiState.hasConfiguredApiKey) {
-            onOpenApiKeyDialog()
-            return
-        }
         if (hasMicPermission()) {
             onTriggerBriefing(true)
         } else {
@@ -259,7 +261,7 @@ fun HomeScreen(
         }
     }
 
-    fun toggleFloatingPanda(enable: Boolean) {
+    fun toggleFloatingAvatar(enable: Boolean) {
         if (!enable) {
             onSetFloatingOrbEnabled(false)
             return
@@ -368,7 +370,10 @@ fun HomeScreen(
                             userSubtitle = uiState.liveUserSubtitle,
                             assistantSubtitle = uiState.liveAssistantSubtitle,
                             lastActionSummary = uiState.lastActionSummary,
-                            isVoiceActive = uiState.isVoiceSessionActive
+                            isVoiceActive = uiState.isVoiceSessionActive,
+                            hindiCaptionEnabled = uiState.hindiCaptionEnabled,
+                            autoHideRemaining = uiState.autoHideCountdownSeconds,
+                            onToggleHindiCaption = onToggleHindiCaptions
                         )
                     }
                 }
@@ -395,7 +400,7 @@ fun HomeScreen(
                             OutlinedTextField(
                                 value = typedDraft,
                                 onValueChange = { typedDraft = it },
-                                placeholder = { Text("Command J.A.R.V.I.S. (English / Hinglish)…") },
+                                placeholder = { Text("Command J.A.R.V.I.S. (English / Hinglish / Offline)…") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -446,13 +451,15 @@ fun HomeScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         HudSectionTitle(title = stringResource(R.string.section_system_controls))
-                        WakeWordAndPandaStrip(
+                        WakeWordAndAvatarStrip(
                             isWakeWordEnabled = uiState.isWakeWordEnabled,
                             isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
+                            avatarStyle = uiState.avatarStyle,
                             hasOverlayPermission = uiState.capabilities.hasOverlay,
                             hasAccessibility = uiState.capabilities.hasAccessibility,
                             onToggleWakeWord = ::toggleWakeWord,
-                            onToggleFloatingPanda = ::toggleFloatingPanda,
+                            onToggleFloatingAvatar = ::toggleFloatingAvatar,
+                            onOpenAvatarSettings = { showSystemSheet = true },
                             onOpenAccessibility = onOpenAccessibilitySettings
                         )
                     }
@@ -480,8 +487,9 @@ fun HomeScreen(
             SystemModulesSheetContent(
                 uiState = uiState,
                 onSelectVoice = onSelectVoice,
+                onSelectAvatarStyle = onSelectAvatarStyle,
                 onToggleWakeWord = ::toggleWakeWord,
-                onToggleFloatingPanda = ::toggleFloatingPanda,
+                onToggleFloatingAvatar = ::toggleFloatingAvatar,
                 onOpenAccessibility = {
                     showSystemSheet = false
                     onOpenAccessibilitySettings()
@@ -758,13 +766,15 @@ private fun VoiceCommandHudCard(
 }
 
 @Composable
-private fun WakeWordAndPandaStrip(
+private fun WakeWordAndAvatarStrip(
     isWakeWordEnabled: Boolean,
     isFloatingOrbEnabled: Boolean,
+    avatarStyle: AvatarStyle,
     hasOverlayPermission: Boolean,
     hasAccessibility: Boolean,
     onToggleWakeWord: (Boolean) -> Unit,
-    onToggleFloatingPanda: (Boolean) -> Unit,
+    onToggleFloatingAvatar: (Boolean) -> Unit,
+    onOpenAvatarSettings: () -> Unit,
     onOpenAccessibility: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -786,15 +796,15 @@ private fun WakeWordAndPandaStrip(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Background Wake Word (\"Jarvis\")",
+                        text = "Silent Wake-Word (\"Jarvis\")",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (isWakeWordEnabled) {
-                            "Active — say \"Hey Jarvis\" anytime to wake Panda HUD"
+                            "Offline zero-beep ring-buffer active (works locked)"
                         } else {
-                            "Listen in background & pop cute animated Panda overlay"
+                            "Zero-beep offline wake-word + lock-screen reply"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -812,7 +822,10 @@ private fun WakeWordAndPandaStrip(
             color = HudPanelNavy,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenAvatarSettings)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -820,21 +833,21 @@ private fun WakeWordAndPandaStrip(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Pets,
+                    imageVector = avatarIconFor(avatarStyle),
                     contentDescription = null,
                     tint = if (isFloatingOrbEnabled) HudMintTeal else HudCyan
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Floating Panda Overlay",
+                        text = "Floating Avatar: ${avatarStyle.displayName}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = when {
-                            isFloatingOrbEnabled -> "Panda trigger pinned — expands & animates on voice"
-                            hasOverlayPermission -> "Show cute round Panda at top on every background task"
-                            else -> "Tap switch to grant Display Over Other Apps"
+                            isFloatingOrbEnabled -> "Fixed 68dp overlay • tap to change 6 styles"
+                            hasOverlayPermission -> "Auto-shows 30s on wake • tap to pick 6 styles"
+                            else -> "Grant Display Over Other Apps • 6 cute styles"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -842,7 +855,7 @@ private fun WakeWordAndPandaStrip(
                 }
                 Switch(
                     checked = isFloatingOrbEnabled,
-                    onCheckedChange = onToggleFloatingPanda,
+                    onCheckedChange = onToggleFloatingAvatar,
                     modifier = Modifier.testTag("overlay_toggle_switch")
                 )
             }
@@ -904,8 +917,9 @@ private fun WakeWordAndPandaStrip(
 private fun SystemModulesSheetContent(
     uiState: JarvisUiState,
     onSelectVoice: (AssistantVoice) -> Unit,
+    onSelectAvatarStyle: (AvatarStyle) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
-    onToggleFloatingPanda: (Boolean) -> Unit,
+    onToggleFloatingAvatar: (Boolean) -> Unit,
     onOpenAccessibility: () -> Unit,
     onGrantPhone: () -> Unit,
     onOpenBrightness: () -> Unit,
@@ -914,14 +928,75 @@ private fun SystemModulesSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "J.A.R.V.I.S. SYSTEM MODULES",
+            text = "J.A.R.V.I.S. SETTINGS & MODULES",
             style = MaterialTheme.typography.titleMedium,
             color = HudCyan
         )
+
+        Text(
+            text = "AVATAR STYLE (FIXED 68DP FLOATING OVERLAY)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AvatarStyle.entries.forEach { style ->
+                val selected = style == uiState.avatarStyle
+                Surface(
+                    color = if (selected) HudCyan.copy(alpha = 0.18f) else HudPanelNavy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) HudCyan else HudCyan.copy(alpha = 0.28f)
+                    ),
+                    modifier = Modifier
+                        .width(136.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectAvatarStyle(style) }
+                        .testTag("avatar_style_${style.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = avatarIconFor(style),
+                                contentDescription = style.displayName,
+                                tint = if (selected) HudMintTeal else HudCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = style.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = style.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
 
         Text(
             text = stringResource(R.string.section_assistant_voice),
@@ -979,13 +1054,15 @@ private fun SystemModulesSheetContent(
             }
         }
 
-        WakeWordAndPandaStrip(
+        WakeWordAndAvatarStrip(
             isWakeWordEnabled = uiState.isWakeWordEnabled,
             isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
+            avatarStyle = uiState.avatarStyle,
             hasOverlayPermission = uiState.capabilities.hasOverlay,
             hasAccessibility = uiState.capabilities.hasAccessibility,
             onToggleWakeWord = onToggleWakeWord,
-            onToggleFloatingPanda = onToggleFloatingPanda,
+            onToggleFloatingAvatar = onToggleFloatingAvatar,
+            onOpenAvatarSettings = {},
             onOpenAccessibility = onOpenAccessibility
         )
 
@@ -1006,7 +1083,7 @@ private fun SystemModulesSheetContent(
             Text("Configure Gemini API Key")
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(18.dp))
     }
 }
 
@@ -1208,8 +1285,17 @@ private fun commandIconFor(index: Int): ImageVector = when (index) {
     1 -> Icons.Rounded.Call
     2 -> Icons.Rounded.FlashlightOn
     3 -> Icons.Rounded.MusicNote
-    4 -> Icons.Rounded.Sms
+    4 -> Icons.Rounded.BatteryChargingFull
     else -> Icons.Rounded.TouchApp
+}
+
+private fun avatarIconFor(style: AvatarStyle): ImageVector = when (style) {
+    AvatarStyle.PANDA -> Icons.Rounded.Pets
+    AvatarStyle.ENERGY_ORB -> Icons.Rounded.BlurCircular
+    AvatarStyle.KAWAII_ROBOT -> Icons.Rounded.SmartToy
+    AvatarStyle.WHITE_CAT -> Icons.Rounded.Face
+    AvatarStyle.CYBER_ARC -> Icons.Rounded.AutoAwesome
+    AvatarStyle.CUTE_FOX -> Icons.Rounded.Pets
 }
 
 @Composable

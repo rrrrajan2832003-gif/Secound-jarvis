@@ -10,7 +10,7 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
-import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.ai.ApiKeyManager
@@ -23,6 +23,7 @@ import com.example.ai.LiveAssistantSession
 import com.example.audio.AudioTelemetry
 import com.example.audio.LiveAudioEngine
 import com.example.model.AssistantVoice
+import com.example.model.AvatarStyle
 import com.example.model.CapabilityStatus
 import com.example.model.Speaker
 import com.example.model.ToolActionLog
@@ -53,14 +54,20 @@ private const val TAG = "JarvisRuntime"
 private const val RUNTIME_PREFS = "jarvis_runtime_prefs"
 private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
 private const val KEY_FLOATING_ORB_ENABLED = "floating_orb_enabled"
-private const val AUTO_HIDE_BACKGROUND_DELAY_MS = 4500L
+private const val KEY_AVATAR_STYLE = "avatar_style"
+private const val KEY_HINDI_CAPTION_ENABLED = "hindi_caption_enabled"
+private const val AUTO_HIDE_SECONDS = 30
 
 data class JarvisUiState(
     val selectedVoice: AssistantVoice = AssistantVoice.CHARON,
+    val avatarStyle: AvatarStyle = AvatarStyle.PANDA,
+    val hindiCaptionEnabled: Boolean = false,
     val isConsoleActive: Boolean = false,
     val isServiceRunning: Boolean = false,
     val isWakeWordEnabled: Boolean = false,
     val isFloatingOrbEnabled: Boolean = false,
+    val isFloatingOverlayVisible: Boolean = false,
+    val autoHideCountdownSeconds: Int? = null,
     val isWakeWordListening: Boolean = false,
     val isAppInForeground: Boolean = true,
     val isBackgroundSession: Boolean = false,
@@ -114,6 +121,8 @@ class JarvisRuntime private constructor(context: Context) {
 
     private val _uiState = MutableStateFlow(
         JarvisUiState(
+            avatarStyle = AvatarStyle.fromId(prefs.getString(KEY_AVATAR_STYLE, AvatarStyle.PANDA.id)),
+            hindiCaptionEnabled = prefs.getBoolean(KEY_HINDI_CAPTION_ENABLED, false),
             isWakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, false),
             isFloatingOrbEnabled = prefs.getBoolean(KEY_FLOATING_ORB_ENABLED, false),
             apiKeySource = apiKeyManager.getKeySource(),
@@ -128,14 +137,19 @@ class JarvisRuntime private constructor(context: Context) {
     private var receiveJob: Job? = null
     private var playbackJob: Job? = null
     private var timerJob: Job? = null
-    private var backgroundHideJob: Job? = null
+    private var autoHideCountdownJob: Job? = null
     private var outputDecayJob: Job? = null
     private var audioOutputChannel: Channel<ByteArray>? = null
+
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
 
     private val currentAssistantTurnBuffer = StringBuilder()
     private val currentUserTurnBuffer = StringBuilder()
 
     init {
+        initOfflineTts()
         scope.launch {
             JarvisAccessibilityService.isConnected.collect { connected ->
                 _uiState.update { state ->
@@ -149,6 +163,26 @@ class JarvisRuntime private constructor(context: Context) {
                 refreshSystemHealth()
                 delay(10_000L)
             }
+        }
+    }
+
+    private fun initOfflineTts() {
+        runCatching {
+            tts = TextToSpeech(appContext) { status ->
+                ttsReady = (status == TextToSpeech.SUCCESS)
+                if (ttsReady) {
+                    val locale = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale.getDefault()
+                    tts?.language = locale
+                }
+            }
+        }
+    }
+
+    private fun speakOffline(text: String) {
+        if (!ttsReady || text.isBlank()) return
+        runCatching {
+            tts?.language = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale.US
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_offline_${System.currentTimeMillis()}")
         }
     }
 
@@ -171,9 +205,6 @@ class JarvisRuntime private constructor(context: Context) {
         val hasWriteSettings = Settings.System.canWrite(appContext)
         val hasAccessibility = JarvisAccessibilityService.instance != null ||
             JarvisAccessibilityService.isConnected.value
-        val hasSpeechRecognizer = runCatching {
-            SpeechRecognizer.isRecognitionAvailable(appContext)
-        }.getOrDefault(false)
 
         _uiState.update {
             it.copy(
@@ -186,8 +217,7 @@ class JarvisRuntime private constructor(context: Context) {
                     hasNotifications = hasNotifications,
                     hasOverlay = hasOverlay,
                     hasWriteSettings = hasWriteSettings,
-                    hasAccessibility = hasAccessibility,
-                    hasSpeechRecognizer = hasSpeechRecognizer
+                    hasAccessibility = hasAccessibility
                 ),
                 apiKeySource = apiKeyManager.getKeySource(),
                 savedApiKey = apiKeyManager.getSavedKey(),
@@ -232,6 +262,26 @@ class JarvisRuntime private constructor(context: Context) {
         _uiState.update { it.copy(selectedVoice = voice) }
     }
 
+    fun selectAvatarStyle(style: AvatarStyle) {
+        prefs.edit().putString(KEY_AVATAR_STYLE, style.id).apply()
+        _uiState.update { it.copy(avatarStyle = style) }
+    }
+
+    fun setHindiCaptionsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HINDI_CAPTION_ENABLED, enabled).apply()
+        _uiState.update { it.copy(hindiCaptionEnabled = enabled) }
+        val session = liveSession
+        if (session != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { repository.sendCaptionModeUpdate(session, enabled) }
+            }
+        }
+    }
+
+    fun toggleHindiCaptions() {
+        setHindiCaptionsEnabled(!_uiState.value.hindiCaptionEnabled)
+    }
+
     fun setAppInForeground(inForeground: Boolean) {
         _uiState.update { it.copy(isAppInForeground = inForeground) }
     }
@@ -247,7 +297,12 @@ class JarvisRuntime private constructor(context: Context) {
 
     fun setFloatingOrbEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FLOATING_ORB_ENABLED, enabled).apply()
-        _uiState.update { it.copy(isFloatingOrbEnabled = enabled) }
+        _uiState.update {
+            it.copy(
+                isFloatingOrbEnabled = enabled,
+                isFloatingOverlayVisible = enabled || it.isVoiceSessionActive
+            )
+        }
     }
 
     fun setWakeWordListening(listening: Boolean) {
@@ -294,7 +349,35 @@ class JarvisRuntime private constructor(context: Context) {
     }
 
     fun wakeFromBackground(inlineCommand: String?) {
-        if (apiKeyManager.getActiveKey().isBlank()) return
+        refreshSystemHealth()
+        val apiKey = apiKeyManager.getActiveKey()
+        val isOnline = _uiState.value.isNetworkOnline
+
+        _uiState.update {
+            it.copy(
+                isFloatingOverlayVisible = true,
+                isBackgroundSession = true
+            )
+        }
+
+        if (!isOnline || apiKey.isBlank()) {
+            // Instant offline greeting + lock-screen readiness
+            val offlineMsg = if (_uiState.value.hindiCaptionEnabled) {
+                "जी सर, मैं ऑफ़लाइन तैयार हूँ। बैटरी ${_uiState.value.batteryPercent} प्रतिशत है।"
+            } else {
+                "Jarvis online in offline mode. Battery is ${_uiState.value.batteryPercent} percent."
+            }
+            _uiState.update {
+                it.copy(
+                    sessionState = VoiceSessionState.Idle,
+                    liveAssistantSubtitle = offlineMsg
+                )
+            }
+            speakOffline(offlineMsg)
+            start30SecondAutoHideTimer()
+            return
+        }
+
         val micGranted = hasPerm(Manifest.permission.RECORD_AUDIO)
         startVoiceSession(
             micGranted = micGranted,
@@ -311,6 +394,23 @@ class JarvisRuntime private constructor(context: Context) {
         val nowStr = timeFmt.format(Date())
         val chargingTxt = if (state.isCharging) "charging" else "on battery"
         val netTxt = if (state.isNetworkOnline) "online" else "offline"
+
+        if (!state.isNetworkOnline || !state.hasConfiguredApiKey) {
+            val offlineReply = if (state.hindiCaptionEnabled) {
+                "जी सर, अभी समय $nowStr है। बैटरी ${state.batteryPercent} प्रतिशत है।"
+            } else {
+                "System briefing: Time is $nowStr. Battery is ${state.batteryPercent} percent ($chargingTxt), network is $netTxt."
+            }
+            _uiState.update {
+                it.copy(
+                    liveAssistantSubtitle = offlineReply,
+                    lastActionSummary = "Battery ${state.batteryPercent}% • $nowStr"
+                )
+            }
+            speakOffline(offlineReply)
+            return
+        }
+
         val briefingPrompt =
             "Give me a crisp J.A.R.V.I.S. status briefing right now. Current time is $nowStr. Battery is ${state.batteryPercent}% ($chargingTxt), network is $netTxt. Keep it natural and under 3 sentences."
 
@@ -319,7 +419,7 @@ class JarvisRuntime private constructor(context: Context) {
         } else {
             startVoiceSession(
                 micGranted = micGranted,
-                openConsole = true,
+                openConsole = false,
                 initialPrompt = briefingPrompt,
                 backgroundTriggered = false
             )
@@ -332,6 +432,15 @@ class JarvisRuntime private constructor(context: Context) {
         initialPrompt: String? = null,
         backgroundTriggered: Boolean = false
     ) {
+        refreshSystemHealth()
+        val state = _uiState.value
+
+        // If offline and initialPrompt matches an instant lock-screen shortcut, run it offline immediately!
+        if ((!state.isNetworkOnline || !state.hasConfiguredApiKey) && !initialPrompt.isNullOrBlank()) {
+            executeOfflineShortcutCommand(initialPrompt)
+            return
+        }
+
         val apiKey = apiKeyManager.getActiveKey()
         if (apiKey.isBlank()) {
             openApiKeyDialog(
@@ -340,10 +449,11 @@ class JarvisRuntime private constructor(context: Context) {
             return
         }
 
-        val voice = _uiState.value.selectedVoice
+        val voice = state.selectedVoice
+        val hindiCaptions = state.hindiCaptionEnabled
         cleanupLiveResources()
         refreshCapabilities()
-        backgroundHideJob?.cancel()
+        cancelAutoHideTimer()
 
         currentAssistantTurnBuffer.clear()
         currentUserTurnBuffer.clear()
@@ -352,6 +462,7 @@ class JarvisRuntime private constructor(context: Context) {
             it.copy(
                 isConsoleActive = openConsole || it.isConsoleActive,
                 isBackgroundSession = backgroundTriggered,
+                isFloatingOverlayVisible = backgroundTriggered || it.isFloatingOrbEnabled || !it.isAppInForeground,
                 micPermissionDeniedNotice = !micGranted,
                 sessionState = VoiceSessionState.Connecting,
                 isMuted = !micGranted,
@@ -397,14 +508,15 @@ class JarvisRuntime private constructor(context: Context) {
 
         connectJob = scope.launch {
             try {
-                // Allow SpeechRecognizer (if just stopped for wake word) a brief window to release hardware mic
+                // Brief pause after WakeWordDetector releases AudioRecord
                 if (backgroundTriggered) {
-                    delay(180L)
+                    delay(120L)
                 }
 
                 val session = repository.connectLiveSession(
                     apiKey = apiKey,
-                    voice = voice
+                    voice = voice,
+                    hindiCaptionsEnabled = hindiCaptions
                 )
                 liveSession = session
 
@@ -442,20 +554,22 @@ class JarvisRuntime private constructor(context: Context) {
                             Log.e(TAG, "Failed to send initial prompt", e)
                         }
                     }
-                } else if (backgroundTriggered) {
+                } else {
+                    val readyCaption = if (hindiCaptions) {
+                        "जी सर, सुन रहा हूँ। बोलिए।"
+                    } else if (backgroundTriggered) {
+                        "Yes sir? Listening…"
+                    } else {
+                        "Online and listening in English & Hinglish."
+                    }
                     _uiState.update {
                         it.copy(
                             sessionState = VoiceSessionState.Listening,
-                            liveAssistantSubtitle = "Yes? Listening…"
+                            liveAssistantSubtitle = readyCaption
                         )
                     }
-                    scheduleBackgroundAutoHide()
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            sessionState = VoiceSessionState.Listening,
-                            liveAssistantSubtitle = "Online and listening. Speak in English, Hindi, or Hinglish."
-                        )
+                    if (backgroundTriggered) {
+                        start30SecondAutoHideTimer()
                     }
                 }
             } catch (e: CancellationException) {
@@ -469,6 +583,51 @@ class JarvisRuntime private constructor(context: Context) {
                         )
                     )
                 }
+            }
+        }
+    }
+
+    private fun executeOfflineShortcutCommand(commandText: String) {
+        scope.launch {
+            val result = toolExecutor.tryOfflineShortcut(commandText)
+            val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+            if (result != null) {
+                val logEntry = ToolActionLog(
+                    id = UUID.randomUUID().toString(),
+                    toolName = friendlyToolLabel(result.toolName),
+                    summary = result.summary,
+                    success = result.success,
+                    timestampLabel = timeFmt.format(Date())
+                )
+                val spoken = if (_uiState.value.hindiCaptionEnabled) {
+                    "जी सर, ${result.summary}"
+                } else {
+                    result.summary
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        liveUserSubtitle = commandText,
+                        liveAssistantSubtitle = spoken,
+                        lastActionSummary = result.summary,
+                        actionLogs = (listOf(logEntry) + state.actionLogs).take(30),
+                        isFloatingOverlayVisible = true
+                    )
+                }
+                speakOffline(spoken)
+                start30SecondAutoHideTimer()
+            } else {
+                val msg = if (_uiState.value.hindiCaptionEnabled) {
+                    "जी सर, इस कमांड के लिए इंटरनेट और एपीआई कुंजी आवश्यक है।"
+                } else {
+                    "Internet or Gemini API key required for that command. Battery, Time, Torch, Music & Calls work offline."
+                }
+                _uiState.update {
+                    it.copy(
+                        liveUserSubtitle = commandText,
+                        liveAssistantSubtitle = msg
+                    )
+                }
+                speakOffline(msg)
             }
         }
     }
@@ -488,6 +647,9 @@ class JarvisRuntime private constructor(context: Context) {
 
     fun toggleFromFloatingOrb(): Boolean {
         val state = _uiState.value
+        if (state.isFloatingOverlayVisible) {
+            cancelAutoHideTimer()
+        }
         return if (!state.isVoiceSessionActive) {
             if (apiKeyManager.getActiveKey().isBlank()) {
                 false
@@ -531,7 +693,8 @@ class JarvisRuntime private constructor(context: Context) {
             },
             onAudioTelemetry = { telemetry: AudioTelemetry ->
                 if (telemetry.isSpeechActive) {
-                    backgroundHideJob?.cancel()
+                    // User spoke again: reset the 30-second countdown!
+                    cancelAutoHideTimer()
                 }
                 _uiState.update { current ->
                     current.copy(
@@ -554,7 +717,7 @@ class JarvisRuntime private constructor(context: Context) {
     private fun handleLiveEvent(session: LiveAssistantSession, event: LiveAssistantEvent) {
         when (event) {
             is LiveAssistantEvent.AudioOutput -> {
-                backgroundHideJob?.cancel()
+                cancelAutoHideTimer()
                 audioOutputChannel?.trySend(event.pcmBytes)
                 _uiState.update {
                     if (it.sessionState !is VoiceSessionState.Speaking &&
@@ -579,7 +742,7 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.UserTranscriptDelta -> {
-                backgroundHideJob?.cancel()
+                cancelAutoHideTimer()
                 if (currentAssistantTurnBuffer.isNotEmpty()) {
                     finalizeAssistantTurn()
                 }
@@ -598,7 +761,7 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.AssistantTranscriptDelta -> {
-                backgroundHideJob?.cancel()
+                cancelAutoHideTimer()
                 if (currentUserTurnBuffer.isNotEmpty()) {
                     finalizeUserTurn()
                 }
@@ -618,7 +781,7 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.AssistantTextDelta -> {
-                backgroundHideJob?.cancel()
+                cancelAutoHideTimer()
                 if (currentAssistantTurnBuffer.isEmpty()) {
                     currentAssistantTurnBuffer.append(event.text)
                     val replyText = currentAssistantTurnBuffer.toString().trim()
@@ -636,7 +799,7 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.ToolCallRequested -> {
-                backgroundHideJob?.cancel()
+                cancelAutoHideTimer()
                 finalizeStreamingTurns()
                 scope.launch {
                     executeToolCalls(session, event.calls)
@@ -656,8 +819,11 @@ class JarvisRuntime private constructor(context: Context) {
                         state.copy(sessionState = VoiceSessionState.Listening)
                     } else state
                 }
-                if (_uiState.value.isBackgroundSession || !_uiState.value.isAppInForeground) {
-                    scheduleBackgroundAutoHide()
+                if (_uiState.value.isFloatingOverlayVisible ||
+                    _uiState.value.isBackgroundSession ||
+                    !_uiState.value.isAppInForeground
+                ) {
+                    start30SecondAutoHideTimer()
                 }
             }
 
@@ -673,18 +839,32 @@ class JarvisRuntime private constructor(context: Context) {
         }
     }
 
-    private fun scheduleBackgroundAutoHide() {
-        backgroundHideJob?.cancel()
-        backgroundHideJob = scope.launch {
-            delay(AUTO_HIDE_BACKGROUND_DELAY_MS)
-            val state = _uiState.value
-            val stillQuiet = state.sessionState is VoiceSessionState.Listening &&
-                state.outputLevel < 0.03f &&
-                (state.isBackgroundSession || !state.isAppInForeground)
-            if (stillQuiet) {
-                Log.i(TAG, "Background task idle timeout reached; returning to standby.")
-                endVoiceSession(closeConsole = false)
+    private fun start30SecondAutoHideTimer() {
+        autoHideCountdownJob?.cancel()
+        autoHideCountdownJob = scope.launch {
+            for (remaining in AUTO_HIDE_SECONDS downTo 1) {
+                _uiState.update { it.copy(autoHideCountdownSeconds = remaining) }
+                delay(1000L)
+                val current = _uiState.value
+                // If actively speaking or executing a tool, abort countdown (will restart on TurnComplete)
+                if (current.sessionState is VoiceSessionState.Speaking ||
+                    current.sessionState is VoiceSessionState.ExecutingTool ||
+                    current.sessionState is VoiceSessionState.Thinking
+                ) {
+                    _uiState.update { it.copy(autoHideCountdownSeconds = null) }
+                    return@launch
+                }
             }
+            Log.i(TAG, "30-second inactivity countdown finished; closing active session & hiding overlay.")
+            endVoiceSession(closeConsole = false, hideOverlay = true)
+        }
+    }
+
+    private fun cancelAutoHideTimer() {
+        autoHideCountdownJob?.cancel()
+        autoHideCountdownJob = null
+        if (_uiState.value.autoHideCountdownSeconds != null) {
+            _uiState.update { it.copy(autoHideCountdownSeconds = null) }
         }
     }
 
@@ -745,6 +925,8 @@ class JarvisRuntime private constructor(context: Context) {
         "make_phone_call" -> "Phone Call"
         "send_message" -> "Send Message"
         "control_device_setting" -> "Device Setting"
+        "control_media" -> "Media Control"
+        "get_device_status" -> "System Status"
         "search_web" -> "Web Search"
         "tap_screen" -> "Tap Screen"
         "scroll_screen" -> "Scroll Screen"
@@ -822,28 +1004,35 @@ class JarvisRuntime private constructor(context: Context) {
     fun sendTypedCommand(text: String) {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return
+        val state = _uiState.value
         val session = liveSession
+
+        if (!state.isNetworkOnline || !state.hasConfiguredApiKey) {
+            executeOfflineShortcutCommand(trimmed)
+            return
+        }
+
         if (session == null) {
             val micGranted = hasPerm(Manifest.permission.RECORD_AUDIO)
             startVoiceSession(
                 micGranted = micGranted,
-                openConsole = _uiState.value.isConsoleActive,
+                openConsole = state.isConsoleActive,
                 initialPrompt = trimmed
             )
             return
         }
 
-        backgroundHideJob?.cancel()
-        _uiState.update { state ->
+        cancelAutoHideTimer()
+        _uiState.update { cur ->
             val turn = TranscriptTurn(
                 id = UUID.randomUUID().toString(),
                 speaker = Speaker.USER,
                 text = trimmed,
                 isStreaming = false
             )
-            state.copy(
+            cur.copy(
                 liveUserSubtitle = trimmed,
-                transcriptTurns = state.transcriptTurns + turn,
+                transcriptTurns = cur.transcriptTurns + turn,
                 sessionState = VoiceSessionState.Thinking
             )
         }
@@ -868,13 +1057,15 @@ class JarvisRuntime private constructor(context: Context) {
         _uiState.update { it.copy(isConsoleActive = true) }
     }
 
-    fun endVoiceSession(closeConsole: Boolean = true) {
-        backgroundHideJob?.cancel()
+    fun endVoiceSession(closeConsole: Boolean = true, hideOverlay: Boolean = true) {
+        cancelAutoHideTimer()
         cleanupLiveResources()
         _uiState.update {
             it.copy(
                 isConsoleActive = if (closeConsole) false else it.isConsoleActive,
                 isBackgroundSession = false,
+                isFloatingOverlayVisible = if (hideOverlay) it.isFloatingOrbEnabled else it.isFloatingOverlayVisible,
+                autoHideCountdownSeconds = null,
                 sessionState = VoiceSessionState.Idle,
                 micLevel = 0f,
                 inputBands = List(24) { 0f },

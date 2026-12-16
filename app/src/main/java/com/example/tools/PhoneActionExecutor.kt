@@ -6,23 +6,32 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.telephony.SmsManager
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.service.JarvisAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val TAG = "PhoneActionExecutor"
@@ -76,6 +85,8 @@ class PhoneActionExecutor(private val context: Context) {
                     action = args.optString("action"),
                     value = if (args.has("value") && !args.isNull("value")) args.optInt("value") else null
                 )
+                "control_media" -> executeControlMedia(args.optString("action", "play_pause"))
+                "get_device_status" -> executeGetDeviceStatus()
                 "search_web" -> executeSearchWeb(
                     engine = args.optString("engine", "google"),
                     query = args.optString("query")
@@ -94,6 +105,91 @@ class PhoneActionExecutor(private val context: Context) {
             Log.e(TAG, "Tool '$name' execution failed", e)
             fail(name, e.localizedMessage ?: "Failed to execute $name.")
         }
+    }
+
+    /**
+     * Fast offline shortcut matcher for lock-screen & no-internet execution.
+     */
+    suspend fun tryOfflineShortcut(commandText: String): ToolExecutionResult? {
+        val lower = commandText.lowercase(Locale.ROOT).trim()
+        if (lower.isBlank()) return null
+
+        // 1. Battery & Time check
+        if ("battery" in lower || "charging" in lower || "charge" in lower ||
+            "time" in lower || "date" in lower || "samay" in lower || "kitne baje" in lower || "tareekh" in lower
+        ) {
+            return executeGetDeviceStatus()
+        }
+
+        // 2. Torch / Flashlight ON & OFF
+        if ("torch" in lower || "flashlight" in lower || "flash" in lower || "light" in lower) {
+            val action = when {
+                "off" in lower || "band" in lower || "close" in lower -> "off"
+                "on" in lower || "chalu" in lower || "start" in lower || "open" in lower -> "on"
+                else -> "toggle"
+            }
+            return execute("control_device_setting", JSONObject().apply {
+                put("setting", "torch")
+                put("action", action)
+            })
+        }
+
+        // 3. Music & Media Controls
+        when {
+            "next" in lower || "agla" in lower || "skip" in lower ->
+                return executeControlMedia("next")
+            "previous" in lower || "pichla" in lower || "prev" in lower || "back song" in lower ->
+                return executeControlMedia("previous")
+            "pause" in lower || "roko" in lower ->
+                return executeControlMedia("pause")
+            "play" in lower || "music" in lower || "gaana" in lower || "resume" in lower ->
+                return executeControlMedia("play_pause")
+        }
+
+        // 4. Volume & Brightness
+        if ("volume" in lower || "awaaz" in lower || "awaz" in lower || "sound" in lower) {
+            val action = when {
+                "mute" in lower || "off" in lower || "band" in lower -> "off"
+                "up" in lower || "badhao" in lower || "increase" in lower || "high" in lower -> "increase"
+                "down" in lower || "kam" in lower || "decrease" in lower || "low" in lower -> "decrease"
+                else -> "increase"
+            }
+            return execute("control_device_setting", JSONObject().apply {
+                put("setting", "volume")
+                put("action", action)
+            })
+        }
+        if ("brightness" in lower || "roshni" in lower) {
+            val action = when {
+                "up" in lower || "badhao" in lower || "increase" in lower || "high" in lower -> "increase"
+                "down" in lower || "kam" in lower || "decrease" in lower || "low" in lower -> "decrease"
+                else -> "increase"
+            }
+            return execute("control_device_setting", JSONObject().apply {
+                put("setting", "brightness")
+                put("action", action)
+            })
+        }
+
+        // 5. Hands-free Call ("call <name>" or "<name> ko call lagao")
+        if ("call" in lower) {
+            val extracted = extractCallTarget(commandText)
+            if (!extracted.isNullOrBlank()) {
+                return executePhoneCall(extracted)
+            }
+        }
+
+        return null
+    }
+
+    private fun extractCallTarget(raw: String): String? {
+        val cleaned = raw.trim()
+        val hinglishRegex = Regex("""(.+?)\s+ko\s+call(?:\s+lagao|\s+karo)?""", RegexOption.IGNORE_CASE)
+        hinglishRegex.find(cleaned)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let {
+            return it.removePrefix("jarvis").removePrefix("hey jarvis").trim()
+        }
+        val englishRegex = Regex("""(?:call|dial)\s+(.+)""", RegexOption.IGNORE_CASE)
+        return englishRegex.find(cleaned)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun executeOpenApp(appName: String): ToolExecutionResult {
@@ -134,6 +230,7 @@ class PhoneActionExecutor(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
     private fun executePhoneCall(contactOrNumber: String): ToolExecutionResult {
         val raw = contactOrNumber.trim()
         if (raw.isBlank()) return fail("make_phone_call", "No contact name or number provided.")
@@ -146,6 +243,14 @@ class PhoneActionExecutor(private val context: Context) {
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
+        // Enable speakerphone cleanly for hands-free calls
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        runCatching {
+            if (canCallDirectly && am != null) {
+                am.isSpeakerphoneOn = true
+            }
+        }
+
         val intent = if (canCallDirectly) {
             Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(resolved.number)}"))
         } else {
@@ -156,7 +261,7 @@ class PhoneActionExecutor(private val context: Context) {
 
         appContext.startActivity(intent)
         val label = resolved.displayName ?: resolved.number
-        val summary = if (canCallDirectly) "Calling $label" else "Opened dialer for $label"
+        val summary = if (canCallDirectly) "Calling $label on speaker" else "Opened dialer for $label"
         return ok("make_phone_call", summary, mapOf("number" to resolved.number, "direct_call" to canCallDirectly))
     }
 
@@ -199,7 +304,6 @@ class PhoneActionExecutor(private val context: Context) {
             }
         }
 
-        // SMS path
         val phoneNumber = resolved?.number
         val canSendSmsDirectly = phoneNumber != null && ContextCompat.checkSelfPermission(
             appContext,
@@ -231,6 +335,68 @@ class PhoneActionExecutor(private val context: Context) {
         }
         appContext.startActivity(smsIntent)
         return ok("send_message", "Opened SMS composer for ${resolved?.displayName ?: target}")
+    }
+
+    private fun executeControlMedia(action: String): ToolExecutionResult {
+        val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return fail("control_media", "AudioManager unavailable.")
+
+        val keyCode = when (action.lowercase(Locale.ROOT).trim()) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+
+        val eventTime = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0))
+
+        val label = when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY -> "Resumed media playback"
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> "Paused media playback"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "Skipped to next track"
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "Went to previous track"
+            KeyEvent.KEYCODE_MEDIA_STOP -> "Stopped media playback"
+            else -> "Toggled music play/pause"
+        }
+        return ok("control_media", label, mapOf("media_action" to action))
+    }
+
+    private fun executeGetDeviceStatus(): ToolExecutionResult {
+        val batteryIntent = runCatching {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val pct = if (level >= 0 && scale > 0) ((level * 100f) / scale).roundToInt().coerceIn(0, 100) else 100
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+
+        val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+        val dateStr = SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault()).format(Date())
+        val chargeLabel = if (charging) "charging" else "not charging"
+        val summary = "Battery $pct% ($chargeLabel) • $timeStr, $dateStr"
+
+        return ok(
+            "get_device_status",
+            summary,
+            mapOf(
+                "battery_percent" to pct,
+                "is_charging" to charging,
+                "current_time" to timeStr,
+                "current_date" to dateStr,
+                "network_online" to online
+            )
+        )
     }
 
     @SuppressLint("MissingPermission")

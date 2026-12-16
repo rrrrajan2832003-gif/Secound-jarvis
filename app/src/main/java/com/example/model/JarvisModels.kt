@@ -10,6 +10,24 @@ enum class AssistantVoice(
     AOEDE(apiName = "Aoede", label = "Elena", vibe = "Bright & upbeat")
 }
 
+enum class AvatarStyle(
+    val id: String,
+    val displayName: String,
+    val subtitle: String
+) {
+    PANDA(id = "panda", displayName = "Cute Panda", subtitle = "Blinking eyes & talking mouth"),
+    ENERGY_ORB(id = "energy_orb", displayName = "Glowing Orb", subtitle = "Swirling plasma waves"),
+    KAWAII_ROBOT(id = "kawaii_robot", displayName = "Kawaii Robot", subtitle = "LED eyes & bobbing antenna"),
+    WHITE_CAT(id = "white_cat", displayName = "White Cat", subtitle = "Twitching ears & whiskers"),
+    CYBER_ARC(id = "cyber_arc", displayName = "Cyber Arc Core", subtitle = "Jarvis arc reactor ring"),
+    CUTE_FOX(id = "cute_fox", displayName = "Cute Fox", subtitle = "Blinking eyes & ear wiggle");
+
+    companion object {
+        fun fromId(id: String?): AvatarStyle =
+            entries.firstOrNull { it.id == id } ?: PANDA
+    }
+}
+
 sealed interface VoiceSessionState {
     data object Idle : VoiceSessionState
     data object Connecting : VoiceSessionState
@@ -49,8 +67,7 @@ data class CapabilityStatus(
     val hasNotifications: Boolean = true,
     val hasOverlay: Boolean = false,
     val hasWriteSettings: Boolean = false,
-    val hasAccessibility: Boolean = false,
-    val hasSpeechRecognizer: Boolean = true
+    val hasAccessibility: Boolean = false
 )
 
 data class QuickCommandSample(
@@ -78,13 +95,13 @@ object JarvisPresets {
         ),
         QuickCommandSample(
             title = "Play Music",
-            subtitle = "YouTube music mix",
-            prompt = "Search YouTube for trending Bollywood lo-fi music"
+            subtitle = "Play / Pause / Next",
+            prompt = "Play or resume music playback"
         ),
         QuickCommandSample(
-            title = "WhatsApp / SMS",
-            subtitle = "Send a message",
-            prompt = "Ask me who to message on WhatsApp or SMS and what to say."
+            title = "Battery & Time",
+            subtitle = "Instant status",
+            prompt = "Check my battery percentage, charging status, and current time."
         ),
         QuickCommandSample(
             title = "Scroll Screen",

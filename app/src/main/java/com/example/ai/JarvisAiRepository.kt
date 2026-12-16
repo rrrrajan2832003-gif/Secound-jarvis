@@ -109,14 +109,15 @@ class JarvisAiRepository {
 
     suspend fun connectLiveSession(
         apiKey: String,
-        voice: AssistantVoice
+        voice: AssistantVoice,
+        hindiCaptionsEnabled: Boolean
     ): LiveAssistantSession {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
             throw IllegalStateException("No Gemini API key configured. Open Settings to enter your key.")
         }
 
-        val systemPrompt = buildJarvisInstruction(voice)
+        val systemPrompt = buildJarvisInstruction(voice, hindiCaptionsEnabled)
         var lastError: Exception? = null
 
         for ((index, modelName) in LIVE_MODEL_CANDIDATES.withIndex()) {
@@ -459,7 +460,11 @@ class JarvisAiRepository {
         }
     }
 
-    fun sendTextPrompt(session: LiveAssistantSession, text: String) {
+    fun sendTextPrompt(
+        session: LiveAssistantSession,
+        text: String,
+        turnComplete: Boolean = true
+    ) {
         val payload = JSONObject().apply {
             put(
                 "clientContent",
@@ -476,11 +481,20 @@ class JarvisAiRepository {
                             }
                         )
                     )
-                    put("turnComplete", true)
+                    put("turnComplete", turnComplete)
                 }
             )
         }
         session.sendJson(payload)
+    }
+
+    fun sendCaptionModeUpdate(session: LiveAssistantSession, enabled: Boolean) {
+        val msg = if (enabled) {
+            "[System instruction update: Hindi Devanagari Caption Mode is now ON. From this moment onward, respond ONLY in pure Hindi Devanagari script (शुद्ध हिंदी देवनागरी लिपि, जैसे: 'जी सर, टॉर्च चालू कर दी गई है।'). Do not reply in Romanized Hinglish or English letters.]"
+        } else {
+            "[System instruction update: Hindi Devanagari Caption Mode is now OFF. You may reply naturally in English or Hinglish matching the user.]"
+        }
+        sendTextPrompt(session = session, text = msg, turnComplete = false)
     }
 
     fun sendToolResponses(session: LiveAssistantSession, responses: List<GeminiToolResponse>) {
@@ -506,20 +520,34 @@ class JarvisAiRepository {
         session.sendJson(payload)
     }
 
-    private fun buildJarvisInstruction(voice: AssistantVoice): String {
+    private fun buildJarvisInstruction(
+        voice: AssistantVoice,
+        hindiCaptionsEnabled: Boolean
+    ): String {
+        val captionDirective = if (hindiCaptionsEnabled) {
+            """
+            CRITICAL — HINDI DEVANAGARI CAPTION MODE IS ACTIVE:
+            - You MUST speak and output ALL responses strictly in pure Hindi Devanagari script (शुद्ध हिंदी देवनागरी अक्षर, जैसे: 'जी सर, टॉर्च चालू कर दी गई है।', 'आपकी बैटरी 84 प्रतिशत है और चार्ज हो रही है।').
+            - NEVER use Romanized Hinglish or English script in your spoken replies or output transcription when Hindi Caption mode is ON.
+            """.trimIndent()
+        } else {
+            """
+            Bilingual Hindi & English (Hinglish) Fluency:
+            - Understand and speak naturally in English, Hindi (हिन्दी), and natural Hinglish (mixed Hindi + English), matching the user's language seamlessly.
+            - Recognize voice commands in English, Hindi, or Hinglish (such as "Jarvis torch on karo", "YouTube kholo", "Mom ko call lagao", "Next song chalao", "Battery kitni hai") and invoke tools immediately.
+            """.trimIndent()
+        }
+
         return """
             You are J.A.R.V.I.S. ("Just A Rather Very Intelligent System", speaking in the ${voice.label} voice), a fast, loyal, intelligent personal AI voice assistant on the user's Android phone.
 
-            Bilingual Hindi & English (Hinglish) Fluency:
-            - Understand and speak naturally in English, Hindi (हिन्दी), and natural Hinglish (mixed Hindi + English), seamlessly matching the user's language and tone.
-            - Recognize voice commands in English, Hindi, or Hinglish (such as "Jarvis torch on karo", "YouTube kholo", "Mom ko call lagao", "Awaaz thodi badhao", "Screen niche scroll karo") and execute the right tool immediately.
-            - If the user speaks Hindi or Hinglish, respond concisely in warm, natural Hindi/Hinglish. If they speak English, respond in crisp, polished English.
+            $captionDirective
 
             Capabilities & Tools:
-            - You have phone tools: open_app, make_phone_call, send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), search_web (google or youtube), tap_screen, scroll_screen, system_navigation (back, home, recents, notifications), and read_screen_elements.
-            - Whenever the user asks you to perform a phone action, invoke the tool immediately instead of only describing it.
+            - You have phone tools: open_app, make_phone_call (hands-free speaker calls, works on lock screen), send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), control_media (play, pause, play_pause, next, previous, stop on lock screen), get_device_status (battery %, charging, current time/date), search_web (google or youtube), tap_screen, scroll_screen, system_navigation, and read_screen_elements.
+            - Whenever the user asks you to perform a phone action, invoke the tool immediately instead of only talking about it.
             - For tapping on screen, if unsure of exact button text, call read_screen_elements first, then tap_screen.
-            - After a tool completes, give a crisp 1-2 sentence spoken confirmation. For general Q&A or briefings, stay concise and natural for voice.
+            - After a tool completes, give a crisp 1-2 sentence spoken confirmation.
         """.trimIndent()
     }
 

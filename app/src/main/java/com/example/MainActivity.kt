@@ -1,6 +1,8 @@
 package com.example
 
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -23,6 +25,7 @@ import com.example.ui.theme.JarvisTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureLockScreenBehavior()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -31,6 +34,19 @@ class MainActivity : ComponentActivity() {
             JarvisTheme(darkTheme = true) {
                 JarvisApp()
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureLockScreenBehavior() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
         }
     }
 }
@@ -78,6 +94,8 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
             HomeScreen(
                 uiState = uiState,
                 onSelectVoice = viewModel::selectVoice,
+                onSelectAvatarStyle = viewModel::selectAvatarStyle,
+                onToggleHindiCaptions = viewModel::toggleHindiCaptions,
                 onStartVoice = viewModel::startVoiceSession,
                 onToggleMute = viewModel::toggleMute,
                 onSendTypedCommand = viewModel::sendTypedCommand,
