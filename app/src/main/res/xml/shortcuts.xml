@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_jarvis_settings"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:shortcutShortLabel="@string/shortcut_open_settings_short"
+        android:shortcutLongLabel="@string/shortcut_open_settings_long"
+        android:shortcutDisabledMessage="@string/shortcut_open_settings_short">
+        <intent
+            android:action="com.example.action.OPEN_SETTINGS"
+            android:targetPackage="com.aistudio.interviewcoach.kmpvqx"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

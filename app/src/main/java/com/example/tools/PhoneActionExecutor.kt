@@ -24,8 +24,10 @@ import android.telephony.SmsManager
 import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import com.example.memory.JarvisMemoryStore
 import com.example.service.JarvisAccessibilityService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,7 +45,10 @@ data class ToolExecutionResult(
     val responsePayload: JSONObject
 )
 
-class PhoneActionExecutor(private val context: Context) {
+class PhoneActionExecutor(
+    private val context: Context,
+    private val memoryStore: JarvisMemoryStore = JarvisMemoryStore(context)
+) {
 
     private val appContext = context.applicationContext
     private val cameraManager by lazy {
@@ -99,9 +104,28 @@ class PhoneActionExecutor(private val context: Context) {
                 "scroll_screen" -> executeScrollScreen(args.optString("direction", "down"))
                 "system_navigation" -> executeSystemNavigation(args.optString("action", "back"))
                 "read_screen_elements" -> executeReadScreenElements()
+                "save_memory" -> executeSaveMemory(args.optString("fact"))
+                "delete_memory" -> executeDeleteMemory(args.optString("keyword"))
+                "set_reminder" -> executeSetReminder(
+                    task = args.optString("task"),
+                    delayMinutes = args.optInt("delayMinutes", 1)
+                )
+                "begin_long_task" -> {
+                    val desc = args.optString("task_description").ifBlank { "Long-running task" }
+                    ok("begin_long_task", "Started task: $desc", mapOf("task_description" to desc))
+                }
+                "wait_seconds" -> executeWaitSeconds(
+                    seconds = args.optInt("seconds", 5),
+                    statusNote = args.optString("status_note")
+                )
+                "finish_long_task" -> {
+                    val summary = args.optString("summary").ifBlank { "Task completed" }
+                    ok("finish_long_task", summary, mapOf("summary" to summary))
+                }
                 else -> fail(name, "Unknown tool: $name")
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Tool '$name' execution failed", e)
             fail(name, e.localizedMessage ?: "Failed to execute $name.")
         }
@@ -646,6 +670,51 @@ class PhoneActionExecutor(private val context: Context) {
             "Read ${elements.size} visible items on screen",
             mapOf("elements" to JSONArray(elements))
         )
+    }
+
+    private fun executeSaveMemory(fact: String): ToolExecutionResult {
+        val saved = memoryStore.saveMemory(fact)
+            ?: return fail("save_memory", "Cannot save an empty memory.")
+        return ok(
+            "save_memory",
+            "Remembered: ${saved.fact}",
+            mapOf("memory_id" to saved.id, "fact" to saved.fact)
+        )
+    }
+
+    private fun executeDeleteMemory(keyword: String): ToolExecutionResult {
+        val clean = keyword.trim()
+        if (clean.isBlank()) return fail("delete_memory", "Provide a keyword to delete matching memories.")
+        val removed = memoryStore.deleteMemoryByKeyword(clean)
+        return if (removed.isNotEmpty()) {
+            ok(
+                "delete_memory",
+                "Deleted ${removed.size} memory item(s) matching '$clean'",
+                mapOf("deleted_count" to removed.size)
+            )
+        } else {
+            fail("delete_memory", "No saved memory matched '$clean'.")
+        }
+    }
+
+    private fun executeSetReminder(task: String, delayMinutes: Int): ToolExecutionResult {
+        val cleanTask = task.trim()
+        if (cleanTask.isBlank()) return fail("set_reminder", "Reminder task cannot be blank.")
+        val safeMinutes = delayMinutes.coerceIn(1, 7 * 24 * 60)
+        val triggerAt = JarvisReminderReceiver.schedule(appContext, cleanTask, safeMinutes)
+        val triggerStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(triggerAt))
+        return ok(
+            "set_reminder",
+            "Reminder set in $safeMinutes min ($triggerStr): $cleanTask",
+            mapOf("task" to cleanTask, "delay_minutes" to safeMinutes, "trigger_time" to triggerStr)
+        )
+    }
+
+    private suspend fun executeWaitSeconds(seconds: Int, statusNote: String): ToolExecutionResult {
+        val clamped = seconds.coerceIn(1, 300)
+        delay(clamped * 1000L)
+        val label = if (statusNote.isNotBlank()) "$statusNote (${clamped}s)" else "Waited ${clamped}s"
+        return ok("wait_seconds", label, mapOf("waited_seconds" to clamped))
     }
 
     private fun openAccessibilitySettingsResult(toolName: String): ToolExecutionResult {

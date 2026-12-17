@@ -35,13 +35,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.FlashlightOn
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ai.ApiKeySource
+import com.example.memory.SavedMemory
 import com.example.model.AssistantVoice
 import com.example.model.AvatarStyle
 import com.example.model.CapabilityStatus
@@ -124,6 +131,7 @@ import com.example.ui.theme.HudVoidBlack
 @Composable
 fun HomeScreen(
     uiState: JarvisUiState,
+    openSettingsSignal: Int = 0,
     onSelectVoice: (AssistantVoice) -> Unit,
     onSelectAvatarStyle: (AvatarStyle) -> Unit,
     onToggleHindiCaptions: () -> Unit,
@@ -133,8 +141,6 @@ fun HomeScreen(
     onTriggerBriefing: (micGranted: Boolean) -> Unit,
     onStandby: () -> Unit,
     onOpenConsole: () -> Unit,
-    onSetWakeWordEnabled: (Boolean) -> Unit,
-    onSetFloatingOrbEnabled: (Boolean) -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -142,7 +148,10 @@ fun HomeScreen(
     onOpenApiKeyDialog: () -> Unit,
     onDismissApiKeyDialog: () -> Unit,
     onSaveApiKey: (String) -> Unit,
-    onClearApiKey: () -> Unit
+    onClearApiKey: () -> Unit,
+    onSaveMemory: (String) -> Unit = {},
+    onDeleteMemory: (String) -> Unit = {},
+    onClearMemories: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var pendingPrompt by remember { mutableStateOf<String?>(null) }
@@ -151,6 +160,13 @@ fun HomeScreen(
     var showTypeComposer by remember { mutableStateOf(false) }
     var typedDraft by remember { mutableStateOf("") }
     var showSystemSheet by remember { mutableStateOf(false) }
+    var showMemoriesDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openSettingsSignal) {
+        if (openSettingsSignal > 0) {
+            showSystemSheet = true
+        }
+    }
 
     val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -166,30 +182,10 @@ fun HomeScreen(
         }
     }
 
-    val wakePermLauncher = rememberLauncherForActivityResult(
+    val micOnlyLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         onRefreshCapabilities()
-        val hasMic = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasMic) {
-            onSetWakeWordEnabled(true)
-        }
-    }
-
-    val overlayPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        onRefreshCapabilities()
-        val hasMic = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasMic && Settings.canDrawOverlays(context)) {
-            onSetFloatingOrbEnabled(true)
-        }
     }
 
     val phonePermsLauncher = rememberLauncherForActivityResult(
@@ -237,55 +233,12 @@ fun HomeScreen(
         }
     }
 
-    fun toggleWakeWord(enable: Boolean) {
-        if (!enable) {
-            onSetWakeWordEnabled(false)
-            return
+    fun requestMicAndNotificationPermissions() {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (!Settings.canDrawOverlays(context)) {
-            onOpenOverlaySettings()
-        }
-        val needed = mutableListOf<String>()
-        if (!hasMicPermission()) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (needed.isNotEmpty()) {
-            wakePermLauncher.launch(needed.toTypedArray())
-        } else {
-            onSetWakeWordEnabled(true)
-        }
-    }
-
-    fun toggleFloatingAvatar(enable: Boolean) {
-        if (!enable) {
-            onSetFloatingOrbEnabled(false)
-            return
-        }
-        if (!Settings.canDrawOverlays(context)) {
-            onOpenOverlaySettings()
-            return
-        }
-        val needed = mutableListOf<String>()
-        if (!hasMicPermission()) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (needed.isNotEmpty()) {
-            overlayPermLauncher.launch(needed.toTypedArray())
-        } else {
-            onSetFloatingOrbEnabled(true)
-        }
+        micOnlyLauncher.launch(perms.toTypedArray())
     }
 
     fun requestPhonePermissions() {
@@ -453,15 +406,17 @@ fun HomeScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         HudSectionTitle(title = stringResource(R.string.section_system_controls))
-                        WakeWordAndAvatarStrip(
-                            isWakeWordEnabled = uiState.isWakeWordEnabled,
-                            isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
+                        CoreModulesStrip(
                             avatarStyle = uiState.avatarStyle,
                             hasOverlayPermission = uiState.capabilities.hasOverlay,
                             hasAccessibility = uiState.capabilities.hasAccessibility,
-                            onToggleWakeWord = ::toggleWakeWord,
-                            onToggleFloatingAvatar = ::toggleFloatingAvatar,
-                            onOpenAvatarSettings = { showSystemSheet = true },
+                            onOpenOverlayOrAvatar = {
+                                if (!uiState.capabilities.hasOverlay) {
+                                    onOpenOverlaySettings()
+                                } else {
+                                    showSystemSheet = true
+                                }
+                            },
                             onOpenAccessibility = onOpenAccessibilitySettings
                         )
                     }
@@ -491,8 +446,11 @@ fun HomeScreen(
                 onSelectVoice = onSelectVoice,
                 onSelectAvatarStyle = onSelectAvatarStyle,
                 onToggleHindiCaptions = onToggleHindiCaptions,
-                onToggleWakeWord = ::toggleWakeWord,
-                onToggleFloatingAvatar = ::toggleFloatingAvatar,
+                onGrantMic = ::requestMicAndNotificationPermissions,
+                onOpenOverlay = {
+                    showSystemSheet = false
+                    onOpenOverlaySettings()
+                },
                 onOpenAccessibility = {
                     showSystemSheet = false
                     onOpenAccessibilitySettings()
@@ -505,9 +463,23 @@ fun HomeScreen(
                 onOpenApiKey = {
                     showSystemSheet = false
                     onOpenApiKeyDialog()
+                },
+                onOpenMemories = {
+                    showSystemSheet = false
+                    showMemoriesDialog = true
                 }
             )
         }
+    }
+
+    if (showMemoriesDialog) {
+        SavedMemoriesDialog(
+            memories = uiState.savedMemories,
+            onDismiss = { showMemoriesDialog = false },
+            onSaveMemory = onSaveMemory,
+            onDeleteMemory = onDeleteMemory,
+            onClearAll = onClearMemories
+        )
     }
 
     if (uiState.showApiKeyDialog) {
@@ -769,15 +741,11 @@ private fun VoiceCommandHudCard(
 }
 
 @Composable
-private fun WakeWordAndAvatarStrip(
-    isWakeWordEnabled: Boolean,
-    isFloatingOrbEnabled: Boolean,
+private fun CoreModulesStrip(
     avatarStyle: AvatarStyle,
     hasOverlayPermission: Boolean,
     hasAccessibility: Boolean,
-    onToggleWakeWord: (Boolean) -> Unit,
-    onToggleFloatingAvatar: (Boolean) -> Unit,
-    onOpenAvatarSettings: () -> Unit,
+    onOpenOverlayOrAvatar: () -> Unit,
     onOpenAccessibility: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -785,60 +753,21 @@ private fun WakeWordAndAvatarStrip(
             color = HudPanelNavy,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Hearing,
-                    contentDescription = null,
-                    tint = if (isWakeWordEnabled) HudMintTeal else HudCyan
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Silent Wake-Word (\"Jarvis\")",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (isWakeWordEnabled) {
-                            "Offline zero-beep ring-buffer active (works locked)"
-                        } else {
-                            "Zero-beep offline wake-word + lock-screen reply"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = isWakeWordEnabled,
-                    onCheckedChange = onToggleWakeWord,
-                    modifier = Modifier.testTag("wake_word_toggle_switch")
-                )
-            }
-        }
-
-        Surface(
-            color = HudPanelNavy,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.28f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenAvatarSettings)
+                .clickable(onClick = onOpenOverlayOrAvatar)
+                .testTag("overlay_avatar_card")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
                     imageVector = avatarIconFor(avatarStyle),
                     contentDescription = null,
-                    tint = if (isFloatingOrbEnabled) HudMintTeal else HudCyan
+                    tint = if (hasOverlayPermission) HudMintTeal else HudAmber
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -847,20 +776,26 @@ private fun WakeWordAndAvatarStrip(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = when {
-                            isFloatingOrbEnabled -> "Auto-shows 30s on \"Jarvis\" • tap to change 6 styles"
-                            hasOverlayPermission -> "Appears on wake & hides after 30s • 6 styles"
-                            else -> "Grant Display Over Other Apps • 6 cute styles"
+                        text = if (hasOverlayPermission) {
+                            "Hey Google / Launcher • Double-tap avatar for Settings"
+                        } else {
+                            "Tap to grant Display Over Other Apps (68dp floating bubble)"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
-                    checked = isFloatingOrbEnabled,
-                    onCheckedChange = onToggleFloatingAvatar,
-                    modifier = Modifier.testTag("overlay_toggle_switch")
-                )
+                Surface(
+                    color = if (hasOverlayPermission) HudMintTeal.copy(alpha = 0.16f) else HudAmber.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = if (hasOverlayPermission) "READY" else "GRANT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasOverlayPermission) HudMintTeal else HudAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
 
@@ -922,12 +857,13 @@ private fun SystemModulesSheetContent(
     onSelectVoice: (AssistantVoice) -> Unit,
     onSelectAvatarStyle: (AvatarStyle) -> Unit,
     onToggleHindiCaptions: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit,
-    onToggleFloatingAvatar: (Boolean) -> Unit,
+    onGrantMic: () -> Unit,
+    onOpenOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onGrantPhone: () -> Unit,
     onOpenBrightness: () -> Unit,
-    onOpenApiKey: () -> Unit
+    onOpenApiKey: () -> Unit,
+    onOpenMemories: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -937,7 +873,7 @@ private fun SystemModulesSheetContent(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "J.A.R.V.I.S. SETTINGS & MODULES",
+            text = "J.A.R.V.I.S. SETTINGS & SETUP",
             style = MaterialTheme.typography.titleMedium,
             color = HudCyan
         )
@@ -986,7 +922,7 @@ private fun SystemModulesSheetContent(
         }
 
         Text(
-            text = "AVATAR STYLE (FIXED 68DP FLOATING OVERLAY)",
+            text = "AVATAR STYLE (10 CUTE FLOATING DESIGNS)",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1006,7 +942,7 @@ private fun SystemModulesSheetContent(
                         color = if (selected) HudCyan else HudCyan.copy(alpha = 0.28f)
                     ),
                     modifier = Modifier
-                        .width(136.dp)
+                        .width(144.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onSelectAvatarStyle(style) }
                         .testTag("avatar_style_${style.id}")
@@ -1101,23 +1037,60 @@ private fun SystemModulesSheetContent(
             }
         }
 
-        WakeWordAndAvatarStrip(
-            isWakeWordEnabled = uiState.isWakeWordEnabled,
-            isFloatingOrbEnabled = uiState.isFloatingOrbEnabled,
-            avatarStyle = uiState.avatarStyle,
-            hasOverlayPermission = uiState.capabilities.hasOverlay,
-            hasAccessibility = uiState.capabilities.hasAccessibility,
-            onToggleWakeWord = onToggleWakeWord,
-            onToggleFloatingAvatar = onToggleFloatingAvatar,
-            onOpenAvatarSettings = {},
-            onOpenAccessibility = onOpenAccessibility
+        Text(
+            text = "PERMISSIONS & QUICK SETUP",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ActionTileButton(
+                icon = Icons.Rounded.Mic,
+                title = if (uiState.capabilities.hasMic) "Mic Ready" else "Allow Mic",
+                active = uiState.capabilities.hasMic,
+                onClick = onGrantMic,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("grant_mic_button")
+            )
+            ActionTileButton(
+                icon = avatarIconFor(uiState.avatarStyle),
+                title = if (uiState.capabilities.hasOverlay) "Overlay Ready" else "Allow Overlay",
+                active = uiState.capabilities.hasOverlay,
+                onClick = onOpenOverlay,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("grant_overlay_button")
+            )
+        }
 
         PermissionsSummaryRow(
             capabilities = uiState.capabilities,
             onGrantPhone = onGrantPhone,
             onOpenBrightness = onOpenBrightness
         )
+
+        CoreModulesStrip(
+            avatarStyle = uiState.avatarStyle,
+            hasOverlayPermission = uiState.capabilities.hasOverlay,
+            hasAccessibility = uiState.capabilities.hasAccessibility,
+            onOpenOverlayOrAvatar = onOpenOverlay,
+            onOpenAccessibility = onOpenAccessibility
+        )
+
+        FilledTonalButton(
+            onClick = onOpenMemories,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("saved_memories_button")
+        ) {
+            Icon(imageVector = Icons.Rounded.Bookmarks, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Saved Memories (${uiState.savedMemories.size})")
+        }
 
         FilledTonalButton(
             onClick = onOpenApiKey,
@@ -1338,10 +1311,14 @@ private fun commandIconFor(index: Int): ImageVector = when (index) {
 
 private fun avatarIconFor(style: AvatarStyle): ImageVector = when (style) {
     AvatarStyle.PANDA -> Icons.Rounded.Pets
+    AvatarStyle.SOAP_BUBBLE_PANDA -> Icons.Rounded.BubbleChart
+    AvatarStyle.KAWAII_WATER_BUBBLE -> Icons.Rounded.WaterDrop
+    AvatarStyle.GLOWING_JELLY_BUBBLE -> Icons.Rounded.AutoAwesome
+    AvatarStyle.BABY_PENGUIN_BUBBLE -> Icons.Rounded.AcUnit
     AvatarStyle.ENERGY_ORB -> Icons.Rounded.BlurCircular
     AvatarStyle.KAWAII_ROBOT -> Icons.Rounded.SmartToy
     AvatarStyle.WHITE_CAT -> Icons.Rounded.Face
-    AvatarStyle.CYBER_ARC -> Icons.Rounded.AutoAwesome
+    AvatarStyle.CYBER_ARC -> Icons.Rounded.BlurCircular
     AvatarStyle.CUTE_FOX -> Icons.Rounded.Pets
 }
 
@@ -1452,6 +1429,118 @@ private fun ApiKeySettingsDialog(
                     modifier = Modifier.height(48.dp)
                 ) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SavedMemoriesDialog(
+    memories: List<SavedMemory>,
+    onDismiss: () -> Unit,
+    onSaveMemory: (String) -> Unit,
+    onDeleteMemory: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    var newFactDraft by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Saved Memories") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newFactDraft,
+                        onValueChange = { newFactDraft = it },
+                        placeholder = { Text("Add a fact or preference…") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("memory_input")
+                    )
+                    Button(
+                        onClick = {
+                            if (newFactDraft.isNotBlank()) {
+                                onSaveMemory(newFactDraft)
+                                newFactDraft = ""
+                            }
+                        },
+                        enabled = newFactDraft.isNotBlank(),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("add_memory_button")
+                    ) {
+                        Text("Save")
+                    }
+                }
+
+                if (memories.isEmpty()) {
+                    Text(
+                        text = "No memories saved yet. Tell Jarvis \"Remember that...\" or add one above.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        memories.forEach { memory ->
+                            Surface(
+                                color = HudPanelNavy,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, HudCyan.copy(alpha = 0.24f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = memory.fact,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteMemory(memory.id) },
+                                        modifier = Modifier.testTag("delete_memory_${memory.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete memory",
+                                            tint = HudError
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
+                Text("Done")
+            }
+        },
+        dismissButton = {
+            if (memories.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("clear_all_memories_button")
+                ) {
+                    Text("Clear All", color = HudError)
                 }
             }
         }

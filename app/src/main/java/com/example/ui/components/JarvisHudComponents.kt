@@ -179,7 +179,7 @@ fun JarvisCircularHudRing(
         is VoiceSessionState.Connecting,
         is VoiceSessionState.Thinking -> HudElectricBlue
         is VoiceSessionState.Listening -> if (uiState.isMuted) HudCyan.copy(alpha = 0.45f) else HudCyan
-        VoiceSessionState.Idle -> if (uiState.isWakeWordListening) HudCyan else HudElectricBlue
+        VoiceSessionState.Idle -> HudElectricBlue
     }
 
     val centerLabel = when (val s = uiState.sessionState) {
@@ -189,7 +189,7 @@ fun JarvisCircularHudRing(
         is VoiceSessionState.Thinking -> "THINKING"
         is VoiceSessionState.Error -> "RETRY"
         is VoiceSessionState.Listening -> if (uiState.isMuted) "MUTED" else "LISTENING"
-        VoiceSessionState.Idle -> if (uiState.isWakeWordListening) "SILENT WAKE" else "TAP TO SPEAK"
+        VoiceSessionState.Idle -> "TAP TO SPEAK"
     }
 
     val centerIcon = when {
@@ -197,7 +197,6 @@ fun JarvisCircularHudRing(
         uiState.sessionState is VoiceSessionState.Speaking -> Icons.Rounded.GraphicEq
         uiState.isMuted -> Icons.Rounded.MicOff
         uiState.sessionState is VoiceSessionState.Listening -> Icons.Rounded.Mic
-        uiState.isWakeWordListening -> Icons.Rounded.Hearing
         else -> Icons.Rounded.Mic
     }
 
@@ -464,8 +463,8 @@ fun HudLiveSubtitlesPanel(
                 assistantSubtitle.isNotBlank() -> "$jarvisPrefix $assistantSubtitle"
                 isVoiceActive && hindiCaptionEnabled -> "जार्विस: सुन रहा हूँ…"
                 isVoiceActive -> "J.A.R.V.I.S.: Listening (7s window)…"
-                hindiCaptionEnabled -> "जार्विस: तैयार है। बोलने के लिए टैप करें या \"जार्विस\" कहें।"
-                else -> "J.A.R.V.I.S.: Silent standby armed. Tap Speak or say \"Jarvis\"."
+                hindiCaptionEnabled -> "जार्विस: तैयार है। बोलने के लिए टैप करें या \"Hey Google, Open Jarvis\" कहें।"
+                else -> "J.A.R.V.I.S.: Mic OFF in standby. Tap Speak or say \"Hey Google, Open Jarvis\"."
             }
             Text(
                 text = jarvisLine,
@@ -512,10 +511,11 @@ fun HudSystemStatusBar(
                     text = if (uiState.isNetworkOnline) "ONLINE" else "OFFLINE",
                     tint = if (uiState.isNetworkOnline) HudCyan else HudError
                 )
+                val micLive = uiState.isVoiceSessionActive && !uiState.isMuted
                 StatusMetric(
-                    icon = Icons.Rounded.Hearing,
-                    text = if (uiState.isWakeWordEnabled) "SILENT WAKE" else "STANDBY",
-                    tint = if (uiState.isWakeWordEnabled) HudMintTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                    icon = if (micLive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                    text = if (micLive) "MIC ON" else "MIC OFF",
+                    tint = if (micLive) HudMintTeal else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 

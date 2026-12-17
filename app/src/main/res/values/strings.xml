@@ -35,7 +35,9 @@
     <string name="api_key_add_action">Add Key</string>
     <string name="accessibility_service_label">Jarvis Screen Control</string>
     <string name="accessibility_service_description">Allows Jarvis to tap buttons, scroll screens, and navigate when you ask by voice.</string>
-    <string name="overlay_notification_channel">Jarvis Background Assistant</string>
-    <string name="overlay_notification_title">J.A.R.V.I.S. Standby Active</string>
-    <string name="overlay_notification_body">Say "Jarvis" or tap the floating Panda anytime.</string>
+    <string name="overlay_notification_channel">Jarvis Voice Overlay</string>
+    <string name="overlay_notification_title">J.A.R.V.I.S. Active</string>
+    <string name="overlay_notification_body">Tap the floating avatar to speak or long-press app icon for Settings.</string>
+    <string name="shortcut_open_settings_short">Open Settings</string>
+    <string name="shortcut_open_settings_long">Open Jarvis HUD &amp; Settings</string>
 </resources>

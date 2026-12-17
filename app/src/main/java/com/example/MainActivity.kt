@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -10,8 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -23,17 +24,35 @@ import com.example.ui.screens.LiveStudioScreen
 import com.example.ui.theme.JarvisTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val openSettingsSignal = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureLockScreenBehavior()
+        handleShortcutIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
             JarvisTheme(darkTheme = true) {
-                JarvisApp()
+                JarvisApp(openSettingsSignal = openSettingsSignal.intValue)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        val requestedSettings = intent?.action == ACTION_OPEN_SETTINGS ||
+            intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true
+        if (requestedSettings) {
+            openSettingsSignal.intValue++
         }
     }
 
@@ -49,16 +68,20 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    companion object {
+        const val ACTION_OPEN_SETTINGS = "com.example.action.OPEN_SETTINGS"
+        const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
+    }
 }
 
 @Composable
-fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
+fun JarvisApp(
+    openSettingsSignal: Int = 0,
+    viewModel: JarvisViewModel = viewModel()
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
-
-    LaunchedEffect(Unit) {
-        viewModel.syncBackgroundServiceIfNeeded()
-    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -67,7 +90,6 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.setAppInForeground(true)
                     viewModel.refreshCapabilities()
-                    viewModel.syncBackgroundServiceIfNeeded()
                 }
                 Lifecycle.Event.ON_STOP -> viewModel.setAppInForeground(false)
                 else -> Unit
@@ -93,6 +115,7 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
         } else {
             HomeScreen(
                 uiState = uiState,
+                openSettingsSignal = openSettingsSignal,
                 onSelectVoice = viewModel::selectVoice,
                 onSelectAvatarStyle = viewModel::selectAvatarStyle,
                 onToggleHindiCaptions = viewModel::toggleHindiCaptions,
@@ -102,8 +125,6 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
                 onTriggerBriefing = viewModel::triggerBriefing,
                 onStandby = { viewModel.endVoiceSession(closeConsole = false) },
                 onOpenConsole = viewModel::openFullConsole,
-                onSetWakeWordEnabled = viewModel::setWakeWordEnabled,
-                onSetFloatingOrbEnabled = viewModel::setFloatingOrbEnabled,
                 onOpenOverlaySettings = viewModel::openOverlaySettings,
                 onOpenWriteSettings = viewModel::openWriteSettings,
                 onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
@@ -111,7 +132,10 @@ fun JarvisApp(viewModel: JarvisViewModel = viewModel()) {
                 onOpenApiKeyDialog = { viewModel.openApiKeyDialog() },
                 onDismissApiKeyDialog = viewModel::dismissApiKeyDialog,
                 onSaveApiKey = viewModel::saveApiKey,
-                onClearApiKey = viewModel::clearApiKey
+                onClearApiKey = viewModel::clearApiKey,
+                onSaveMemory = viewModel::saveManualMemory,
+                onDeleteMemory = viewModel::deleteMemoryById,
+                onClearMemories = viewModel::clearAllMemories
             )
         }
     }

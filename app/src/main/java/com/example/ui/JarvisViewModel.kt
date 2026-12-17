@@ -9,7 +9,6 @@ import com.example.model.AssistantVoice
 import com.example.model.AvatarStyle
 import com.example.runtime.JarvisRuntime
 import com.example.runtime.JarvisUiState
-import com.example.service.FloatingMicService
 import kotlinx.coroutines.flow.StateFlow
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -35,6 +34,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleHindiCaptions() {
         runtime.toggleHindiCaptions()
+    }
+
+    fun saveManualMemory(fact: String) {
+        runtime.saveManualMemory(fact)
+    }
+
+    fun deleteMemoryById(id: String) {
+        runtime.deleteMemoryById(id)
+    }
+
+    fun clearAllMemories() {
+        runtime.clearAllMemories()
     }
 
     fun openApiKeyDialog(reason: String? = null) {
@@ -88,33 +99,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun endVoiceSession(closeConsole: Boolean = true) {
         runtime.endVoiceSession(closeConsole = closeConsole)
-    }
-
-    fun setWakeWordEnabled(enabled: Boolean) {
-        runtime.setWakeWordEnabled(enabled)
-        syncBackgroundService()
-    }
-
-    fun setFloatingOrbEnabled(enabled: Boolean) {
-        runtime.setFloatingOrbEnabled(enabled)
-        syncBackgroundService()
-    }
-
-    fun syncBackgroundServiceIfNeeded() {
-        val state = uiState.value
-        if (state.isWakeWordEnabled || state.isFloatingOrbEnabled) {
-            val ctx = getApplication<Application>()
-            if (state.capabilities.hasMic) {
-                FloatingMicService.start(ctx)
-            }
-        }
-    }
-
-    private fun syncBackgroundService() {
-        val ctx = getApplication<Application>()
-        val state = uiState.value
-        val shouldRun = state.isWakeWordEnabled || state.isFloatingOrbEnabled
-        FloatingMicService.syncService(ctx, shouldRun)
     }
 
     fun openOverlaySettings() {

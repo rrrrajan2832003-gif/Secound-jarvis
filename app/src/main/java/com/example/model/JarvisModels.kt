@@ -15,12 +15,56 @@ enum class AvatarStyle(
     val displayName: String,
     val subtitle: String
 ) {
-    PANDA(id = "panda", displayName = "Cute Panda", subtitle = "Blinking eyes & talking mouth"),
-    ENERGY_ORB(id = "energy_orb", displayName = "Glowing Orb", subtitle = "Swirling plasma waves"),
-    KAWAII_ROBOT(id = "kawaii_robot", displayName = "Kawaii Robot", subtitle = "LED eyes & bobbing antenna"),
-    WHITE_CAT(id = "white_cat", displayName = "White Cat", subtitle = "Twitching ears & whiskers"),
-    CYBER_ARC(id = "cyber_arc", displayName = "Cyber Arc Core", subtitle = "Jarvis arc reactor ring"),
-    CUTE_FOX(id = "cute_fox", displayName = "Cute Fox", subtitle = "Blinking eyes & ear wiggle");
+    PANDA(
+        id = "panda",
+        displayName = "Cute Chibi Panda",
+        subtitle = "Blinking eyes, cute ears & talking mouth"
+    ),
+    SOAP_BUBBLE_PANDA(
+        id = "soap_bubble_panda",
+        displayName = "Soap Bubble Panda",
+        subtitle = "Mini panda floating inside rainbow bubble"
+    ),
+    KAWAII_WATER_BUBBLE(
+        id = "kawaii_water_bubble",
+        displayName = "Kawaii Water Bubble",
+        subtitle = "Bouncy pastel water bubble with happy eyes"
+    ),
+    GLOWING_JELLY_BUBBLE(
+        id = "glowing_jelly_bubble",
+        displayName = "Glowing Jelly Bubble",
+        subtitle = "Squishy neon cyan/pink bubble with cute face"
+    ),
+    BABY_PENGUIN_BUBBLE(
+        id = "baby_penguin_bubble",
+        displayName = "Baby Penguin Bubble",
+        subtitle = "Cute round penguin inside a frosty bubble"
+    ),
+    ENERGY_ORB(
+        id = "energy_orb",
+        displayName = "Glowing Energy Orb",
+        subtitle = "Swirling blue plasma wave ball"
+    ),
+    KAWAII_ROBOT(
+        id = "kawaii_robot",
+        displayName = "Mini Kawaii Robot",
+        subtitle = "Round pastel robot head, LED eyes & antenna"
+    ),
+    WHITE_CAT(
+        id = "white_cat",
+        displayName = "Cute White Cat",
+        subtitle = "Fluffy round cat face, twitching ears & whiskers"
+    ),
+    CYBER_ARC(
+        id = "cyber_arc",
+        displayName = "Cyber Arc Core",
+        subtitle = "Glowing blue Jarvis arc reactor ring"
+    ),
+    CUTE_FOX(
+        id = "cute_fox",
+        displayName = "Cute Kawaii Fox",
+        subtitle = "Blinking eyes & ear wiggle"
+    );
 
     companion object {
         fun fromId(id: String?): AvatarStyle =

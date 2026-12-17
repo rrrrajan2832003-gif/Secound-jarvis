@@ -2,6 +2,8 @@ package com.example.ai
 
 import android.util.Base64
 import android.util.Log
+import com.example.memory.PersistedTurn
+import com.example.memory.SavedMemory
 import com.example.model.AssistantVoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -110,14 +112,23 @@ class JarvisAiRepository {
     suspend fun connectLiveSession(
         apiKey: String,
         voice: AssistantVoice,
-        hindiCaptionsEnabled: Boolean
+        hindiCaptionsEnabled: Boolean,
+        savedMemories: List<SavedMemory> = emptyList(),
+        recentTurns: List<PersistedTurn> = emptyList(),
+        activeTaskCheckpoint: String? = null
     ): LiveAssistantSession {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
             throw IllegalStateException("No Gemini API key configured. Open Settings to enter your key.")
         }
 
-        val systemPrompt = buildJarvisInstruction(voice, hindiCaptionsEnabled)
+        val systemPrompt = buildJarvisInstruction(
+            voice = voice,
+            hindiCaptionsEnabled = hindiCaptionsEnabled,
+            savedMemories = savedMemories,
+            recentTurns = recentTurns,
+            activeTaskCheckpoint = activeTaskCheckpoint
+        )
         var lastError: Exception? = null
 
         for ((index, modelName) in LIVE_MODEL_CANDIDATES.withIndex()) {
@@ -203,7 +214,9 @@ class JarvisAiRepository {
                                 "automaticActivityDetection",
                                 JSONObject().apply {
                                     put("disabled", false)
-                                    put("silenceDurationMs", 550)
+                                    put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                    put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                    put("silenceDurationMs", 400)
                                 }
                             )
                         }
@@ -522,7 +535,10 @@ class JarvisAiRepository {
 
     private fun buildJarvisInstruction(
         voice: AssistantVoice,
-        hindiCaptionsEnabled: Boolean
+        hindiCaptionsEnabled: Boolean,
+        savedMemories: List<SavedMemory>,
+        recentTurns: List<PersistedTurn>,
+        activeTaskCheckpoint: String?
     ): String {
         val captionDirective = if (hindiCaptionsEnabled) {
             """
@@ -540,16 +556,48 @@ class JarvisAiRepository {
             """.trimIndent()
         }
 
+        val memoryBlock = if (savedMemories.isNotEmpty()) {
+            buildString {
+                appendLine("SAVED USER MEMORIES (Permanent local facts & preferences):")
+                savedMemories.take(40).forEach { mem ->
+                    appendLine("- ${mem.fact}")
+                }
+            }.trimEnd()
+        } else {
+            "SAVED USER MEMORIES: None saved yet."
+        }
+
+        val contextBlock = if (recentTurns.isNotEmpty()) {
+            buildString {
+                appendLine("RECENT CONVERSATION CONTEXT (Last ${recentTurns.size} turns):")
+                recentTurns.forEach { turn ->
+                    appendLine("${turn.speaker}: ${turn.text}")
+                }
+            }.trimEnd()
+        } else {
+            "RECENT CONVERSATION CONTEXT: Fresh conversation."
+        }
+
+        val checkpointBlock = activeTaskCheckpoint?.takeIf { it.isNotBlank() }?.let {
+            "\n\nRESUMED ACTIVE TASK CHECKPOINT:\n$it\nContinue executing from this checkpoint immediately without repeating already completed steps."
+        }.orEmpty()
+
         return """
             You are J.A.R.V.I.S. ("Just A Rather Very Intelligent System", speaking in the ${voice.label} voice), a fast, loyal, intelligent personal AI voice assistant on the user's Android phone.
 
             $captionDirective
 
             Capabilities & Tools:
-            - You have phone tools: open_app, make_phone_call (hands-free speaker calls, works on lock screen), send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), control_media (play, pause, play_pause, next, previous, stop on lock screen), get_device_status (battery %, charging, current time/date), search_web (google or youtube), tap_screen, scroll_screen, system_navigation, and read_screen_elements.
-            - Whenever the user asks you to perform a phone action, invoke the tool immediately instead of only talking about it.
+            - Phone tools: open_app, make_phone_call (hands-free speaker calls, works on lock screen), send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), control_media (play, pause, play_pause, next, previous, stop), get_device_status (battery %, charging, current time/date), search_web (google or youtube), tap_screen, scroll_screen, system_navigation, and read_screen_elements.
+            - Local memory & reminders: save_memory(fact), delete_memory(keyword), set_reminder(task, delayMinutes). Save facts whenever the user shares preferences/details to remember ("yaad rakhna", "remember that..."), and set AlarmManager reminders when asked.
+            - Multi-Step Chained Commands: When the user gives 2 or 3 commands in one sentence (e.g., "Torch on karo, brightness full karo, aur YouTube kholo"), invoke ALL required tool calls together or sequentially so they execute cleanly in order, and once all finish, speak one crisp summary confirming every completed action.
+            - Long-Running Tasks (10-15 minutes): If the user requests a continuous, multi-minute, or repetitive background/screen automation task, call begin_long_task(task_description) first, perform steps using screen/phone tools and wait_seconds(seconds, status_note) as needed, and call finish_long_task(summary) ONLY when the entire task is finished.
             - For tapping on screen, if unsure of exact button text, call read_screen_elements first, then tap_screen.
-            - After a tool completes, give a crisp 1-2 sentence spoken confirmation.
+            - After tools complete, give a crisp 1-2 sentence spoken confirmation.
+
+            $memoryBlock
+
+            $contextBlock$checkpointBlock
         """.trimIndent()
     }
 

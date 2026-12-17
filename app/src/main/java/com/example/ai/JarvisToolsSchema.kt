@@ -18,6 +18,12 @@ object JarvisToolsSchema {
             .put(scrollScreenDeclaration())
             .put(systemNavigationDeclaration())
             .put(readScreenElementsDeclaration())
+            .put(saveMemoryDeclaration())
+            .put(deleteMemoryDeclaration())
+            .put(setReminderDeclaration())
+            .put(beginLongTaskDeclaration())
+            .put(waitSecondsDeclaration())
+            .put(finishLongTaskDeclaration())
 
         return JSONArray().put(
             JSONObject().apply {
@@ -183,6 +189,86 @@ object JarvisToolsSchema {
         description = "Inspect visible text and clickable labels currently on screen so you know what can be tapped.",
         properties = JSONObject(),
         required = emptyList()
+    )
+
+    private fun saveMemoryDeclaration(): JSONObject = functionDecl(
+        name = "save_memory",
+        description = "Permanently save a user fact, preference, name, or note on the device so it is remembered across sessions.",
+        properties = JSONObject().apply {
+            put(
+                "fact",
+                prop("STRING", "Clear fact, preference, or note to remember permanently, e.g. 'User prefers tea without sugar' or 'Mom phone number is ...'.")
+            )
+        },
+        required = listOf("fact")
+    )
+
+    private fun deleteMemoryDeclaration(): JSONObject = functionDecl(
+        name = "delete_memory",
+        description = "Delete any saved local memory matching a keyword.",
+        properties = JSONObject().apply {
+            put(
+                "keyword",
+                prop("STRING", "Keyword or phrase to match and delete from saved memories.")
+            )
+        },
+        required = listOf("keyword")
+    )
+
+    private fun setReminderDeclaration(): JSONObject = functionDecl(
+        name = "set_reminder",
+        description = "Schedule an offline alarm reminder after the requested number of minutes with a notification and voice alert.",
+        properties = JSONObject().apply {
+            put(
+                "task",
+                prop("STRING", "What to remind the user about when the alarm triggers.")
+            )
+            put(
+                "delayMinutes",
+                prop("INTEGER", "Delay in minutes from now (minimum 1) until the reminder fires.")
+            )
+        },
+        required = listOf("task", "delayMinutes")
+    )
+
+    private fun beginLongTaskDeclaration(): JSONObject = functionDecl(
+        name = "begin_long_task",
+        description = "Mark the start of a multi-step or long-running (1-15 minute) screen/background task so auto-off timers pause and WakeLock stays active.",
+        properties = JSONObject().apply {
+            put(
+                "task_description",
+                prop("STRING", "Short description of the ongoing task.")
+            )
+        },
+        required = listOf("task_description")
+    )
+
+    private fun waitSecondsDeclaration(): JSONObject = functionDecl(
+        name = "wait_seconds",
+        description = "Wait/pause cleanly during an active long-running task before checking or performing the next step.",
+        properties = JSONObject().apply {
+            put(
+                "seconds",
+                prop("INTEGER", "Number of seconds to wait (1 to 300 per step).")
+            )
+            put(
+                "status_note",
+                prop("STRING", "Short status label describing what is waiting.")
+            )
+        },
+        required = listOf("seconds")
+    )
+
+    private fun finishLongTaskDeclaration(): JSONObject = functionDecl(
+        name = "finish_long_task",
+        description = "Mark an active long-running task as complete so normal timers resume.",
+        properties = JSONObject().apply {
+            put(
+                "summary",
+                prop("STRING", "Short summary of everything completed.")
+            )
+        },
+        required = listOf("summary")
     )
 
     private fun functionDecl(

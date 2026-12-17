@@ -3,9 +3,7 @@ package com.example.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -25,7 +23,7 @@ import kotlin.math.sqrt
 private const val TAG = "LiveAudioEngine"
 private const val INPUT_SAMPLE_RATE = 16000
 private const val OUTPUT_SAMPLE_RATE = 24000
-private const val READ_CHUNK_BYTES = 1280 // 40ms at 16kHz, 16-bit PCM, mono
+private const val READ_CHUNK_BYTES = 640 // 20ms at 16kHz, 16-bit PCM, mono
 private const val VOICE_RMS_THRESHOLD = 0.038f
 private const val SPECTRUM_BANDS = 24
 
@@ -35,10 +33,7 @@ data class AudioTelemetry(
     val isSpeechActive: Boolean = false
 )
 
-class LiveAudioEngine(context: Context? = null) {
-    private val appContext = context?.applicationContext
-    private val audioManager: AudioManager? =
-        appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
 
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
@@ -48,27 +43,24 @@ class LiveAudioEngine(context: Context? = null) {
     private var captureJob: Job? = null
 
     private val playbackLock = Any()
-    private var previousAudioMode: Int? = null
-    private var previousSpeakerphoneOn: Boolean? = null
 
     @Volatile
     var isMuted: Boolean = false
 
     fun startPlayback() {
         synchronized(playbackLock) {
-            configureCommunicationAudioRouting()
             if (audioTrack != null) return
 
             val minBuffer = AudioTrack.getMinBufferSize(
                 OUTPUT_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(8192)
+            ).coerceAtLeast(1920)
 
-            val track = AudioTrack.Builder()
+            val builder = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -79,9 +71,14 @@ class LiveAudioEngine(context: Context? = null) {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuffer * 2)
+                .setBufferSizeInBytes(minBuffer)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+
+            val track = builder.build()
 
             runCatching { track.play() }
                 .onFailure { Log.w(TAG, "Failed to start AudioTrack playback", it) }
@@ -94,7 +91,6 @@ class LiveAudioEngine(context: Context? = null) {
         onOutputTelemetry: ((AudioTelemetry) -> Unit)? = null
     ) {
         if (pcmData.isEmpty()) return
-        onOutputTelemetry?.invoke(computeTelemetry(pcmData, threshold = 0.02f))
 
         synchronized(playbackLock) {
             val track = audioTrack ?: return
@@ -115,6 +111,7 @@ class LiveAudioEngine(context: Context? = null) {
                 }
             }
         }
+        onOutputTelemetry?.invoke(computeTelemetry(pcmData, threshold = 0.02f))
     }
 
     fun clearPlaybackBuffer() {
@@ -201,8 +198,8 @@ class LiveAudioEngine(context: Context? = null) {
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(bufferSize: Int): AudioRecord? {
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC
         )
         for (source in sources) {
@@ -257,64 +254,6 @@ class LiveAudioEngine(context: Context? = null) {
                 }
             }
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun configureCommunicationAudioRouting() {
-        val manager = audioManager ?: return
-        runCatching {
-            if (previousAudioMode == null) {
-                previousAudioMode = manager.mode
-            }
-            if (previousSpeakerphoneOn == null) {
-                previousSpeakerphoneOn = manager.isSpeakerphoneOn
-            }
-            manager.mode = AudioManager.MODE_IN_COMMUNICATION
-
-            val hasExternalDevice = hasExternalPlaybackDevice(manager)
-            if (!hasExternalDevice) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val speaker = manager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
-                    if (speaker != null) {
-                        manager.setCommunicationDevice(speaker)
-                    } else {
-                        manager.isSpeakerphoneOn = true
-                    }
-                } else {
-                    manager.isSpeakerphoneOn = true
-                }
-            }
-        }.onFailure {
-            Log.w(TAG, "Failed to configure communication audio routing", it)
-        }
-    }
-
-    private fun hasExternalPlaybackDevice(manager: AudioManager): Boolean {
-        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        return outputs.any { device ->
-            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                device.type == AudioDeviceInfo.TYPE_USB_HEADSET
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun restoreAudioRouting() {
-        val manager = audioManager ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                manager.clearCommunicationDevice()
-            }
-            previousSpeakerphoneOn?.let { manager.isSpeakerphoneOn = it }
-            previousAudioMode?.let { manager.mode = it }
-        }
-        previousAudioMode = null
-        previousSpeakerphoneOn = null
     }
 
     private fun computeTelemetry(pcmBytes: ByteArray, threshold: Float): AudioTelemetry {
@@ -388,7 +327,6 @@ class LiveAudioEngine(context: Context? = null) {
                 }
             }
             audioTrack = null
-            restoreAudioRouting()
         }
     }
 }

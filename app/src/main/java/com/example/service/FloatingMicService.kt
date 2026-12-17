@@ -13,7 +13,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
@@ -30,7 +32,6 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
-import com.example.model.VoiceSessionState
 import com.example.runtime.JarvisRuntime
 import com.example.runtime.JarvisUiState
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,11 @@ private const val TAG = "FloatingMicService"
 private const val CHANNEL_ID = "jarvis_floating_mic_channel"
 private const val NOTIFICATION_ID = 4102
 
+/**
+ * On-demand foreground overlay service triggered by JarvisTriggerActivity ("Hey Google, Open Jarvis").
+ * Zero always-on wake-word mic listener: stops itself automatically once the 7s voice session
+ * and 30s floating avatar auto-hide finish so the microphone and service are 100% OFF in standby.
+ */
 class FloatingMicService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -57,9 +63,11 @@ class FloatingMicService : Service() {
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
 
     private var stateObserverJob: Job? = null
-    private var wakeDetector: WakeWordDetector? = null
-    private var partialWakeLock: PowerManager.WakeLock? = null
     private var isOverlayAttached = false
+    private var hasEnteredActiveWindow = false
+    private var taskWakeLock: PowerManager.WakeLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingSingleTapRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,7 +80,7 @@ class FloatingMicService : Service() {
         val initialNotification = buildNotification(
             isActive = false,
             isMuted = false,
-            isWakeWordListening = false
+            autoHideRemaining = null
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceCompat.startForeground(
@@ -85,58 +93,89 @@ class FloatingMicService : Service() {
             startForeground(NOTIFICATION_ID, initialNotification)
         }
 
-        wakeDetector = WakeWordDetector(
-            context = this,
-            onWakeDetected = {
-                serviceScope.launch(Dispatchers.Main.immediate) {
-                    handleWakeWordTriggered()
-                }
-            },
-            onListeningStateChanged = { listening ->
-                runtime.setWakeWordListening(listening)
-            }
-        )
-
         runtime.setServiceRunning(true)
 
         stateObserverJob = serviceScope.launch {
             runtime.uiState.collect { state ->
-                syncWakeLock(state)
-                syncWakeWordDetector(state)
+                if (state.isVoiceSessionActive || state.isFloatingOverlayVisible || state.isTaskRunning) {
+                    hasEnteredActiveWindow = true
+                }
+                syncTaskWakeLock(state.isTaskRunning)
                 syncFloatingOverlay(state)
                 updateNotification(state)
+
+                if (hasEnteredActiveWindow &&
+                    !state.isVoiceSessionActive &&
+                    !state.isFloatingOverlayVisible &&
+                    !state.isTaskRunning
+                ) {
+                    Log.i(TAG, "Voice session closed & 30s avatar auto-hide finished; stopping FloatingMicService.")
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun syncTaskWakeLock(shouldHold: Boolean) {
+        if (shouldHold) {
+            if (taskWakeLock?.isHeld != true) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                runCatching {
+                    val wl = taskWakeLock ?: pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "Jarvis:LongTaskWakeLock"
+                    ).also { taskWakeLock = it }
+                    if (!wl.isHeld) {
+                        wl.acquire(20 * 60_000L)
+                        Log.i(TAG, "Acquired PARTIAL_WAKE_LOCK for active task.")
+                    }
+                }.onFailure {
+                    Log.w(TAG, "Failed to acquire task WakeLock", it)
+                }
+            }
+        } else {
+            runCatching {
+                taskWakeLock?.let { wl ->
+                    if (wl.isHeld) {
+                        wl.release()
+                        Log.i(TAG, "Released PARTIAL_WAKE_LOCK after task ended.")
+                    }
+                }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_WAKE_TRIGGER -> {
+                hasEnteredActiveWindow = true
+                wakeScreenOverLockIfNeeded()
+                runtime.wakeFromBackground(inlineCommand = null)
+                return START_NOT_STICKY
+            }
             ACTION_STOP_SERVICE -> {
-                runtime.setWakeWordEnabled(false)
-                runtime.setFloatingOrbEnabled(false)
-                runtime.endVoiceSession(closeConsole = false)
+                runtime.endVoiceSession(closeConsole = false, hideOverlay = true)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_MUTE -> {
+                hasEnteredActiveWindow = true
                 runtime.toggleFromFloatingOrb()
             }
             ACTION_END_VOICE -> {
-                runtime.endVoiceSession(closeConsole = false)
+                runtime.endVoiceSession(closeConsole = false, hideOverlay = true)
+                stopSelf()
+                return START_NOT_STICKY
             }
-            ACTION_REFRESH -> Unit
+            else -> {
+                val state = runtime.uiState.value
+                if (!state.isVoiceSessionActive && !state.isFloatingOverlayVisible) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
         }
-        val state = runtime.uiState.value
-        if (!state.isWakeWordEnabled && !state.isFloatingOrbEnabled && !state.isVoiceSessionActive) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        return START_STICKY
-    }
-
-    private fun handleWakeWordTriggered() {
-        wakeScreenOverLockIfNeeded()
-        runtime.wakeFromBackground(inlineCommand = null)
+        return START_NOT_STICKY
     }
 
     @Suppress("DEPRECATION")
@@ -158,58 +197,11 @@ class FloatingMicService : Service() {
             }.onFailure {
                 Log.w(TAG, "Screen wake lock failed", it)
             }
-
-            // Launch MainActivity with showWhenLocked=true & turnScreenOn=true so Jarvis replies over lock screen
-            val lockIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_NO_USER_ACTION
-                )
-                putExtra(EXTRA_LOCK_SCREEN_WAKE, true)
-            }
-            runCatching { startActivity(lockIntent) }
-        }
-    }
-
-    private fun syncWakeLock(state: JarvisUiState) {
-        val needsLock = (state.isWakeWordEnabled || state.isVoiceSessionActive) && state.capabilities.hasMic
-        if (needsLock) {
-            if (partialWakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                partialWakeLock = pm?.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    "Jarvis:WakeWordCpuLock"
-                )
-            }
-            if (partialWakeLock?.isHeld == false) {
-                runCatching { partialWakeLock?.acquire(60 * 60 * 1000L) }
-            }
-        } else {
-            if (partialWakeLock?.isHeld == true) {
-                runCatching { partialWakeLock?.release() }
-            }
-        }
-    }
-
-    private fun syncWakeWordDetector(state: JarvisUiState) {
-        val detector = wakeDetector ?: return
-        val shouldListenForWake = state.isWakeWordEnabled &&
-            !state.isVoiceSessionActive &&
-            state.capabilities.hasMic
-
-        if (shouldListenForWake) {
-            detector.start()
-        } else if (state.isVoiceSessionActive) {
-            detector.pause()
-        } else {
-            detector.stop()
         }
     }
 
     private fun syncFloatingOverlay(state: JarvisUiState) {
         val canDraw = Settings.canDrawOverlays(this)
-        // Show floating avatar ONLY when explicitly popped by "Jarvis" wake/session; never stuck permanently
         val shouldShow = canDraw && state.isFloatingOverlayVisible
 
         if (!shouldShow) {
@@ -230,7 +222,7 @@ class FloatingMicService : Service() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
 
-            // Strictly fixed 68dp x 68dp avatar view (zero zoom/scale changes)
+            // Strictly fixed 68dp x 68dp avatar view (never scales/zooms)
             val fixedSizePx = (68f * density).toInt()
             val avatar = FloatingAvatarView(this)
             container.addView(avatar, LinearLayout.LayoutParams(fixedSizePx, fixedSizePx))
@@ -272,7 +264,7 @@ class FloatingMicService : Service() {
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 x = 0
-                y = (28 * density).toInt()
+                y = (32 * density).toInt()
             }
 
             setupDragAndTap(avatar, container, wm, params)
@@ -325,11 +317,13 @@ class FloatingMicService : Service() {
         params: WindowManager.LayoutParams
     ) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong()
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var downTimeMs = 0L
+        var lastTapUpTimeMs = 0L
         var moved = false
 
         tapTarget.setOnTouchListener { _, event ->
@@ -355,15 +349,35 @@ class FloatingMicService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val elapsed = System.currentTimeMillis() - downTimeMs
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - downTimeMs
                     if (!moved) {
                         if (elapsed >= 550L) {
-                            openMainApp()
+                            cancelPendingSingleTap()
+                            lastTapUpTimeMs = 0L
+                            openMainSettings()
+                        } else if (now - lastTapUpTimeMs <= doubleTapTimeoutMs) {
+                            // Double-tap opens MainActivity (Settings)
+                            cancelPendingSingleTap()
+                            lastTapUpTimeMs = 0L
+                            openMainSettings()
                         } else {
-                            val handled = runtime.toggleFromFloatingOrb()
-                            if (!handled) {
-                                openMainApp()
+                            lastTapUpTimeMs = now
+                            cancelPendingSingleTap()
+                            val singleTapAction = Runnable {
+                                pendingSingleTapRunnable = null
+                                if (runtime.uiState.value.isTaskRunning) {
+                                    // Single-tap cancels any active long-running task immediately
+                                    runtime.cancelActiveLongTask()
+                                } else {
+                                    val handled = runtime.toggleFromFloatingOrb()
+                                    if (!handled) {
+                                        openMainSettings()
+                                    }
+                                }
                             }
+                            pendingSingleTapRunnable = singleTapAction
+                            mainHandler.postDelayed(singleTapAction, doubleTapTimeoutMs)
                         }
                     }
                     true
@@ -373,7 +387,13 @@ class FloatingMicService : Service() {
         }
     }
 
+    private fun cancelPendingSingleTap() {
+        pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSingleTapRunnable = null
+    }
+
     private fun detachOverlay() {
+        cancelPendingSingleTap()
         if (!isOverlayAttached) return
         avatarView?.stopAnimationLoop()
         rootContainer?.let { view ->
@@ -386,8 +406,10 @@ class FloatingMicService : Service() {
         isOverlayAttached = false
     }
 
-    private fun openMainApp() {
+    private fun openMainSettings() {
         val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_SETTINGS
+            putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startActivity(intent)
@@ -412,7 +434,9 @@ class FloatingMicService : Service() {
             buildNotification(
                 isActive = state.isVoiceSessionActive,
                 isMuted = state.isMuted,
-                isWakeWordListening = state.isWakeWordEnabled
+                isTaskRunning = state.isTaskRunning,
+                taskDescription = state.activeTaskDescription,
+                autoHideRemaining = state.autoHideCountdownSeconds
             )
         )
     }
@@ -420,12 +444,16 @@ class FloatingMicService : Service() {
     private fun buildNotification(
         isActive: Boolean,
         isMuted: Boolean,
-        isWakeWordListening: Boolean
+        isTaskRunning: Boolean = false,
+        taskDescription: String? = null,
+        autoHideRemaining: Int?
     ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_SETTINGS
+                putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -438,7 +466,7 @@ class FloatingMicService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopOverlayIntent = PendingIntent.getService(
+        val closeOverlayIntent = PendingIntent.getService(
             this,
             2,
             Intent(this, FloatingMicService::class.java).apply { action = ACTION_STOP_SERVICE },
@@ -446,14 +474,15 @@ class FloatingMicService : Service() {
         )
 
         val statusLine = when {
+            isTaskRunning -> "Task running (tap avatar to stop): ${taskDescription ?: "In progress"}"
             isActive && isMuted -> "J.A.R.V.I.S. active (mic muted). Tap avatar to resume."
-            isActive -> "J.A.R.V.I.S. is listening & ready for commands."
-            isWakeWordListening -> "Silent standby — say \"Jarvis\" anytime (even locked)."
+            isActive -> "Listening (7s mic auto-off active)…"
+            autoHideRemaining != null -> "Mic OFF • Floating avatar hides in ${autoHideRemaining}s"
             else -> getString(R.string.overlay_notification_body)
         }
 
         val toggleLabel = when {
-            !isActive -> "Wake Jarvis"
+            !isActive -> "Speak 7s"
             isMuted -> "Unmute"
             else -> "Mute"
         }
@@ -465,50 +494,30 @@ class FloatingMicService : Service() {
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .addAction(0, toggleLabel, toggleIntent)
-            .addAction(0, "Stop Standby", stopOverlayIntent)
+            .addAction(0, "Dismiss", closeOverlayIntent)
             .build()
     }
 
     override fun onDestroy() {
-        wakeDetector?.destroy()
-        wakeDetector = null
         stateObserverJob?.cancel()
         serviceScope.cancel()
-        if (partialWakeLock?.isHeld == true) {
-            runCatching { partialWakeLock?.release() }
-        }
-        partialWakeLock = null
+        syncTaskWakeLock(false)
         detachOverlay()
-        runtime.setWakeWordListening(false)
         runtime.setServiceRunning(false)
         super.onDestroy()
     }
 
     companion object {
+        const val ACTION_WAKE_TRIGGER = "com.example.service.ACTION_WAKE_TRIGGER"
         const val ACTION_STOP_SERVICE = "com.example.service.STOP_FLOATING_MIC"
         const val ACTION_TOGGLE_MUTE = "com.example.service.TOGGLE_FLOATING_MIC"
         const val ACTION_END_VOICE = "com.example.service.END_VOICE"
-        const val ACTION_REFRESH = "com.example.service.REFRESH_SERVICE"
-        const val EXTRA_LOCK_SCREEN_WAKE = "extra_lock_screen_wake"
 
-        fun syncService(context: Context, shouldRun: Boolean) {
-            if (shouldRun) {
-                start(context)
-            } else {
-                stop(context)
-            }
-        }
-
-        fun start(context: Context) {
+        fun triggerWake(context: Context) {
             val intent = Intent(context, FloatingMicService::class.java).apply {
-                action = ACTION_REFRESH
+                action = ACTION_WAKE_TRIGGER
             }
             ContextCompat.startForegroundService(context, intent)
-        }
-
-        fun stop(context: Context) {
-            val intent = Intent(context, FloatingMicService::class.java)
-            runCatching { context.stopService(intent) }
         }
     }
 }
