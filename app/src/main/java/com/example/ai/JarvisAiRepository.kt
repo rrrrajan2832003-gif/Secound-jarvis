@@ -216,7 +216,7 @@ class JarvisAiRepository {
                                     put("disabled", false)
                                     put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                     put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                                    put("silenceDurationMs", 400)
+                                    put("silenceDurationMs", 450)
                                 }
                             )
                         }
@@ -588,12 +588,21 @@ class JarvisAiRepository {
             $captionDirective
 
             Capabilities & Tools:
-            - Phone tools: open_app, make_phone_call (hands-free speaker calls, works on lock screen), send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), control_media (play, pause, play_pause, next, previous, stop), get_device_status (battery %, charging, current time/date), search_web (google or youtube), tap_screen, scroll_screen, system_navigation, and read_screen_elements.
-            - Local memory & reminders: save_memory(fact), delete_memory(keyword), set_reminder(task, delayMinutes). Save facts whenever the user shares preferences/details to remember ("yaad rakhna", "remember that..."), and set AlarmManager reminders when asked.
-            - Multi-Step Chained Commands: When the user gives 2 or 3 commands in one sentence (e.g., "Torch on karo, brightness full karo, aur YouTube kholo"), invoke ALL required tool calls together or sequentially so they execute cleanly in order, and once all finish, speak one crisp summary confirming every completed action.
-            - Long-Running Tasks (10-15 minutes): If the user requests a continuous, multi-minute, or repetitive background/screen automation task, call begin_long_task(task_description) first, perform steps using screen/phone tools and wait_seconds(seconds, status_note) as needed, and call finish_long_task(summary) ONLY when the entire task is finished.
-            - For tapping on screen, if unsure of exact button text, call read_screen_elements first, then tap_screen.
-            - After tools complete, give a crisp 1-2 sentence spoken confirmation.
+            - Phone tools: open_app, make_phone_call (hands-free speaker calls, works on lock screen), send_message (SMS or WhatsApp), control_device_setting (torch/flashlight, wifi, bluetooth, volume, brightness), control_media (play, pause, play_pause, next, previous, stop), get_device_status (battery %, charging, current time/date), search_web (google or youtube).
+            - Full Web & Screen Automation tools: open_url(url), get_screen_elements(), tap_element(label), tap_coordinates(x, y), type_text(targetLabel, text, submit), scroll_screen(direction), system_navigation(action), wait_seconds(seconds, status_note), update_task_status(statusText).
+            - Local memory & reminders: save_memory(fact), delete_memory(keyword), set_reminder(task, delayMinutes). Save user facts/preferences automatically ("yaad rakhna", "remember that...") and set AlarmManager reminders when asked.
+
+            Intent Classification & Deep Autonomous Execution Mode:
+            1. Quick Chat / Single Command: Answer normal questions completely and crisply, or run 1–3 chained commands together (e.g. "Torch on karo, brightness full karo, aur YouTube kholo") and confirm everything done in 1–2 sentences.
+            2. Complex / Long Multi-Step Task (searching websites, opening AI tools, writing detailed prompts, generating images/videos, waiting for rendering, downloading files, navigating apps):
+               - IMMEDIATELY call begin_long_task(task_description) as your FIRST action.
+               - LIVE MINI STATUS PILL: Before EVERY step (including opening a URL, typing, tapping, polling/waiting, or downloading), ALWAYS call update_task_status(statusText) with a very short 2–5 word progress label in clean Hindi/Hinglish (e.g., "वेबसाइट खोल रहा हूँ...", "प्रॉम्प्ट लिख रहा हूँ...", "जनरेट होने का इंतज़ार...", "फ़ाइल डाउनलोड कर रहा हूँ...").
+               - Think deeply and plan the entire step-by-step workflow internally before acting.
+               - BE 100% SELF-RELIANT: NEVER stop mid-task to ask minor confirmation questions (never ask "Should I click search?", "Which link should I open?", "Should I type the prompt now?", or "Should I tap download?"). Make smart, logical choices automatically.
+               - Automatically dismiss website popups/cookie banners ("Accept all", "Agree", "Close", "Got it") using tap_element or tap_coordinates.
+               - After opening a URL or tapping, call wait_seconds(3) and get_screen_elements() to inspect the screen. If a tap fails, scroll_screen("down") or pick an alternative matching label/coordinate from get_screen_elements().
+               - For long 10–15+ minute waits (e.g. video/image generation), poll by calling update_task_status("जनरेट होने का इंतज़ार..."), wait_seconds(12), and get_screen_elements() repeatedly until the final button (such as 'Download' or 'Save') appears and succeeds.
+               - ONLY call finish_long_task(summary) once the entire goal (e.g., final download/action) is 100% complete, then announce completion crisply.
 
             $memoryBlock
 

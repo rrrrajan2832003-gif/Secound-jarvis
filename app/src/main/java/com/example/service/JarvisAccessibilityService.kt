@@ -2,18 +2,35 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "JarvisAccessibility"
+
+data class ScreenElementInfo(
+    val type: String,
+    val label: String,
+    val centerX: Int,
+    val centerY: Int,
+    val isClickable: Boolean,
+    val isEditable: Boolean
+) {
+    fun toFormattedLine(): String = "[$type] '$label' at (x=$centerX, y=$centerY)"
+}
 
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -38,6 +55,19 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         _isConnected.value = false
         super.onDestroy()
+    }
+
+    /**
+     * Dispatches a single tap on a neutral empty screen area (15% width, 22% height)
+     * clear of the top-center floating avatar and bottom Assistant popup card.
+     */
+    suspend fun dispatchNeutralScreenDismissTap(): Boolean {
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels * 0.15f
+        val y = metrics.heightPixels * 0.22f
+        val ok = dispatchTapGesture(x, y)
+        Log.i(TAG, "Auto-dismiss neutral tap at (${x.toInt()}, ${y.toInt()}) -> $ok")
+        return ok
     }
 
     suspend fun tapNodeByText(query: String): Result<String> {
@@ -68,9 +98,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val target = exactMatch ?: partialMatch
             ?: return Result.failure(IllegalStateException("Could not find '$trimmed' on the current screen."))
 
-        val label = target.text?.toString()?.takeIf { it.isNotBlank() }
-            ?: target.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-            ?: trimmed
+        val label = extractNodeLabel(target) ?: trimmed
 
         // First try clicking the node or its nearest clickable parent.
         var clickableNode: AccessibilityNodeInfo? = target
@@ -87,11 +115,23 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (!rect.isEmpty) {
             val tapped = dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
             if (tapped) {
-                return Result.success("Tapped '$label'.")
+                return Result.success("Tapped '$label' at (${rect.centerX()}, ${rect.centerY()}).")
             }
         }
 
         return Result.failure(IllegalStateException("Found '$label' but could not tap it."))
+    }
+
+    suspend fun tapCoordinates(x: Int, y: Int): Result<String> {
+        val metrics = resources.displayMetrics
+        val clampedX = x.coerceIn(1, (metrics.widthPixels - 1).coerceAtLeast(1)).toFloat()
+        val clampedY = y.coerceIn(1, (metrics.heightPixels - 1).coerceAtLeast(1)).toFloat()
+        val tapped = dispatchTapGesture(clampedX, clampedY)
+        return if (tapped) {
+            Result.success("Tapped coordinates (${clampedX.toInt()}, ${clampedY.toInt()}).")
+        } else {
+            Result.failure(IllegalStateException("Gesture tap failed at ($x, $y)."))
+        }
     }
 
     suspend fun tapPercent(xPercent: Float, yPercent: Float): Result<String> {
@@ -104,6 +144,81 @@ class JarvisAccessibilityService : AccessibilityService() {
         } else {
             Result.failure(IllegalStateException("Gesture tap failed at (${xPercent.toInt()}%, ${yPercent.toInt()}%)."))
         }
+    }
+
+    suspend fun typeText(
+        targetLabel: String,
+        text: String,
+        submit: Boolean
+    ): Result<String> {
+        val roots = collectRootNodes()
+        if (roots.isEmpty()) {
+            return Result.failure(IllegalStateException("Could not read active window content to locate input box."))
+        }
+
+        val targetNode = findTargetInputNode(roots, targetLabel.trim())
+            ?: return Result.failure(
+                IllegalStateException("Could not find an input field matching '${targetLabel.ifBlank { "focused/editable box" }}'.")
+            )
+
+        // Focus and tap the target input box so native and WebView editors activate properly.
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val rect = Rect()
+        targetNode.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
+            delay(200L)
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        var entered = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        // Clipboard paste fallback for web editors / WebViews where ACTION_SET_TEXT fails
+        if (!entered) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("jarvis_text", text))
+                val existingLen = targetNode.text?.length ?: 0
+                if (existingLen > 0) {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                    }
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                }
+                entered = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }
+        }
+
+        if (!entered) {
+            return Result.failure(IllegalStateException("Located input box but failed to enter text."))
+        }
+
+        var submittedNote = ""
+        if (submit) {
+            delay(180L)
+            var submitted = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                submitted = targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+            if (!submitted) {
+                // Fallback: look for common submit/search/go button labels if IME_ENTER wasn't handled
+                val submitCandidates = listOf("Search", "Go", "Submit", "Send", "Generate", "Create")
+                for (candidate in submitCandidates) {
+                    if (tapNodeByText(candidate).isSuccess) {
+                        submitted = true
+                        break
+                    }
+                }
+            }
+            submittedNote = if (submitted) " and submitted" else " (submit button not triggered)"
+        }
+
+        val labelDesc = extractNodeLabel(targetNode) ?: targetLabel.ifBlank { "input field" }
+        return Result.success("Typed into '$labelDesc'$submittedNote.")
     }
 
     suspend fun scrollScreen(direction: String): Result<String> {
@@ -161,14 +276,20 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun readVisibleElements(maxItems: Int = 25): List<String> {
-        val results = LinkedHashSet<String>()
+    fun getDetailedScreenElements(maxItems: Int = 45): List<ScreenElementInfo> {
+        val results = mutableListOf<ScreenElementInfo>()
+        val seenKeys = HashSet<String>()
         val roots = collectRootNodes()
+        val rect = Rect()
         for (root in roots) {
-            collectVisibleLabels(root, results, maxItems)
+            collectDetailedElements(root, results, seenKeys, rect, maxItems)
             if (results.size >= maxItems) break
         }
-        return results.toList()
+        return results
+    }
+
+    fun readVisibleElements(maxItems: Int = 35): List<String> {
+        return getDetailedScreenElements(maxItems).map { it.toFormattedLine() }
     }
 
     private fun collectRootNodes(): List<AccessibilityNodeInfo> {
@@ -184,6 +305,70 @@ class JarvisAccessibilityService : AccessibilityService() {
         return list
     }
 
+    private fun findTargetInputNode(
+        roots: List<AccessibilityNodeInfo>,
+        targetLabel: String
+    ): AccessibilityNodeInfo? {
+        val queryLower = targetLabel.lowercase()
+        var bestExactEditable: AccessibilityNodeInfo? = null
+        var bestPartialEditable: AccessibilityNodeInfo? = null
+        var bestLabelMatch: AccessibilityNodeInfo? = null
+        var focusedEditable: AccessibilityNodeInfo? = null
+        var firstEditable: AccessibilityNodeInfo? = null
+
+        for (root in roots) {
+            traverseNodes(root) { node ->
+                if (!node.isVisibleToUser) return@traverseNodes
+                val className = node.className?.toString().orEmpty()
+                val isEditable = node.isEditable ||
+                    className.contains("EditText", ignoreCase = true) ||
+                    className.contains("AutoCompleteTextView", ignoreCase = true)
+
+                if (isEditable) {
+                    if (firstEditable == null) firstEditable = node
+                    if (node.isFocused && focusedEditable == null) focusedEditable = node
+                }
+
+                if (queryLower.isNotBlank()) {
+                    val label = extractNodeLabel(node)?.lowercase().orEmpty()
+                    val exact = label == queryLower
+                    val partial = !exact && label.contains(queryLower)
+                    if (exact) {
+                        if (isEditable && bestExactEditable == null) bestExactEditable = node
+                        else if (bestLabelMatch == null) bestLabelMatch = node
+                    } else if (partial) {
+                        if (isEditable && bestPartialEditable == null) bestPartialEditable = node
+                        else if (bestLabelMatch == null) bestLabelMatch = node
+                    }
+                }
+            }
+        }
+
+        val resolved = bestExactEditable ?: bestPartialEditable ?: bestLabelMatch ?: focusedEditable ?: firstEditable
+        if (resolved != null && !resolved.isEditable) {
+            // If matched node is a label wrapping an editable child, return the editable child if present
+            var editableChild: AccessibilityNodeInfo? = null
+            traverseNodes(resolved) { child ->
+                if (editableChild == null && child.isEditable && child.isVisibleToUser) {
+                    editableChild = child
+                }
+            }
+            if (editableChild != null) return editableChild
+        }
+        return resolved
+    }
+
+    private fun traverseNodes(
+        node: AccessibilityNodeInfo?,
+        visitor: (AccessibilityNodeInfo) -> Unit
+    ) {
+        if (node == null) return
+        visitor(node)
+        for (i in 0 until node.childCount) {
+            traverseNodes(node.getChild(i), visitor)
+        }
+    }
+
     private fun findMatchingNode(
         node: AccessibilityNodeInfo?,
         queryLower: String,
@@ -192,12 +377,17 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (node == null || !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim().orEmpty()
+        } else ""
 
         val exact = text.equals(queryLower, ignoreCase = true) ||
-            desc.equals(queryLower, ignoreCase = true)
+            desc.equals(queryLower, ignoreCase = true) ||
+            hint.equals(queryLower, ignoreCase = true)
         val partial = !exact && (
             text.lowercase().contains(queryLower) ||
-                desc.lowercase().contains(queryLower)
+                desc.lowercase().contains(queryLower) ||
+                hint.lowercase().contains(queryLower)
             )
 
         if (exact || partial) {
@@ -209,20 +399,65 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectVisibleLabels(
+    private fun extractNodeLabel(node: AccessibilityNodeInfo): String? {
+        val text = node.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        if (text != null) return text
+        val desc = node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        if (desc != null) return desc
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val hint = node.hintText?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            if (hint != null) return hint
+        }
+        return null
+    }
+
+    private fun collectDetailedElements(
         node: AccessibilityNodeInfo?,
-        out: MutableSet<String>,
+        out: MutableList<ScreenElementInfo>,
+        seenKeys: MutableSet<String>,
+        rect: Rect,
         maxItems: Int
     ) {
         if (node == null || out.size >= maxItems || !node.isVisibleToUser) return
-        val label = node.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
-            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
+
+        val className = node.className?.toString().orEmpty()
+        val isEditable = node.isEditable ||
+            className.contains("EditText", ignoreCase = true) ||
+            className.contains("AutoCompleteTextView", ignoreCase = true)
+        val label = extractNodeLabel(node)
+            ?: if (isEditable) "Input field" else null
+
         if (label != null) {
-            val tag = if (node.isClickable) "[clickable] $label" else label
-            out.add(tag.take(60))
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.width() > 0 && rect.height() > 0) {
+                val type = when {
+                    isEditable -> "input"
+                    className.contains("Button", ignoreCase = true) -> "button"
+                    node.isClickable && label.startsWith("http", ignoreCase = true) -> "link"
+                    node.isClickable -> "button"
+                    else -> "text"
+                }
+                val cleanLabel = label.take(80)
+                val cx = rect.centerX()
+                val cy = rect.centerY()
+                val dedupKey = "$type|$cleanLabel|${cx / 16}|${cy / 16}"
+                if (seenKeys.add(dedupKey)) {
+                    out.add(
+                        ScreenElementInfo(
+                            type = type,
+                            label = cleanLabel,
+                            centerX = cx,
+                            centerY = cy,
+                            isClickable = node.isClickable,
+                            isEditable = isEditable
+                        )
+                    )
+                }
+            }
         }
+
         for (i in 0 until node.childCount) {
-            collectVisibleLabels(node.getChild(i), out, maxItems)
+            collectDetailedElements(node.getChild(i), out, seenKeys, rect, maxItems)
             if (out.size >= maxItems) return
         }
     }

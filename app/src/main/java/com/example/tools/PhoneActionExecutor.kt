@@ -96,6 +96,19 @@ class PhoneActionExecutor(
                     engine = args.optString("engine", "google"),
                     query = args.optString("query")
                 )
+                "open_url" -> executeOpenUrl(args.optString("url"))
+                "get_screen_elements",
+                "read_screen_elements" -> executeGetScreenElements(name)
+                "tap_element" -> executeTapElement(args.optString("label"))
+                "tap_coordinates" -> executeTapCoordinates(
+                    x = args.optInt("x", -1),
+                    y = args.optInt("y", -1)
+                )
+                "type_text" -> executeTypeText(
+                    targetLabel = args.optString("targetLabel"),
+                    text = args.optString("text"),
+                    submit = args.optBoolean("submit", false)
+                )
                 "tap_screen" -> executeTapScreen(
                     targetText = args.optString("target_text"),
                     xPercent = if (args.has("x_percent") && !args.isNull("x_percent")) args.optDouble("x_percent").toFloat() else null,
@@ -103,7 +116,6 @@ class PhoneActionExecutor(
                 )
                 "scroll_screen" -> executeScrollScreen(args.optString("direction", "down"))
                 "system_navigation" -> executeSystemNavigation(args.optString("action", "back"))
-                "read_screen_elements" -> executeReadScreenElements()
                 "save_memory" -> executeSaveMemory(args.optString("fact"))
                 "delete_memory" -> executeDeleteMemory(args.optString("keyword"))
                 "set_reminder" -> executeSetReminder(
@@ -113,6 +125,10 @@ class PhoneActionExecutor(
                 "begin_long_task" -> {
                     val desc = args.optString("task_description").ifBlank { "Long-running task" }
                     ok("begin_long_task", "Started task: $desc", mapOf("task_description" to desc))
+                }
+                "update_task_status" -> {
+                    val statusText = args.optString("statusText").trim().ifBlank { "कार्य प्रगति पर है..." }
+                    ok("update_task_status", statusText, mapOf("statusText" to statusText))
                 }
                 "wait_seconds" -> executeWaitSeconds(
                     seconds = args.optInt("seconds", 5),
@@ -620,6 +636,60 @@ class PhoneActionExecutor(
         return ok("search_web", "Searched $engineName for \"$cleanQuery\"")
     }
 
+    private fun executeOpenUrl(rawUrl: String): ToolExecutionResult {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return fail("open_url", "URL cannot be blank.")
+        val normalized = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val uri = runCatching { Uri.parse(normalized) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        if (uri == null || (scheme != "http" && scheme != "https")) {
+            return fail("open_url", "Only http/https URLs are supported.")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        appContext.startActivity(intent)
+        return ok("open_url", "Opened $normalized", mapOf("url" to normalized))
+    }
+
+    private suspend fun executeTapElement(label: String): ToolExecutionResult {
+        val service = JarvisAccessibilityService.instance
+            ?: return openAccessibilitySettingsResult("tap_element")
+        return service.tapNodeByText(label).fold(
+            onSuccess = { msg -> ok("tap_element", msg) },
+            onFailure = { err -> fail("tap_element", err.message ?: "Tap failed.") }
+        )
+    }
+
+    private suspend fun executeTapCoordinates(x: Int, y: Int): ToolExecutionResult {
+        if (x < 0 || y < 0) return fail("tap_coordinates", "Valid non-negative (x, y) coordinates are required.")
+        val service = JarvisAccessibilityService.instance
+            ?: return openAccessibilitySettingsResult("tap_coordinates")
+        return service.tapCoordinates(x, y).fold(
+            onSuccess = { msg -> ok("tap_coordinates", msg) },
+            onFailure = { err -> fail("tap_coordinates", err.message ?: "Tap coordinates failed.") }
+        )
+    }
+
+    private suspend fun executeTypeText(
+        targetLabel: String,
+        text: String,
+        submit: Boolean
+    ): ToolExecutionResult {
+        val service = JarvisAccessibilityService.instance
+            ?: return openAccessibilitySettingsResult("type_text")
+        return service.typeText(targetLabel, text, submit).fold(
+            onSuccess = { msg -> ok("type_text", msg) },
+            onFailure = { err -> fail("type_text", err.message ?: "Typing text failed.") }
+        )
+    }
+
     private suspend fun executeTapScreen(
         targetText: String,
         xPercent: Float?,
@@ -660,15 +730,33 @@ class PhoneActionExecutor(
         )
     }
 
-    private fun executeReadScreenElements(): ToolExecutionResult {
+    private fun executeGetScreenElements(toolName: String = "get_screen_elements"): ToolExecutionResult {
         val service = JarvisAccessibilityService.instance
-            ?: return openAccessibilitySettingsResult("read_screen_elements")
+            ?: return openAccessibilitySettingsResult(toolName)
 
-        val elements = service.readVisibleElements()
+        val detailed = service.getDetailedScreenElements(maxItems = 45)
+        val formattedLines = detailed.map { it.toFormattedLine() }
+        val structured = JSONArray().apply {
+            detailed.forEach { el ->
+                put(
+                    JSONObject().apply {
+                        put("type", el.type)
+                        put("label", el.label)
+                        put("x", el.centerX)
+                        put("y", el.centerY)
+                        put("clickable", el.isClickable)
+                        put("editable", el.isEditable)
+                    }
+                )
+            }
+        }
         return ok(
-            "read_screen_elements",
-            "Read ${elements.size} visible items on screen",
-            mapOf("elements" to JSONArray(elements))
+            toolName,
+            "Read ${detailed.size} visible elements with coordinates",
+            mapOf(
+                "elements" to JSONArray(formattedLines),
+                "nodes" to structured
+            )
         )
     }
 

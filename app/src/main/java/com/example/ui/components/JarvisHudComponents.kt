@@ -462,7 +462,7 @@ fun HudLiveSubtitlesPanel(
             val jarvisLine = when {
                 assistantSubtitle.isNotBlank() -> "$jarvisPrefix $assistantSubtitle"
                 isVoiceActive && hindiCaptionEnabled -> "जार्विस: सुन रहा हूँ…"
-                isVoiceActive -> "J.A.R.V.I.S.: Listening (7s window)…"
+                isVoiceActive -> "J.A.R.V.I.S.: Listening (30s window)…"
                 hindiCaptionEnabled -> "जार्विस: तैयार है। बोलने के लिए टैप करें या \"Hey Google, Open Jarvis\" कहें।"
                 else -> "J.A.R.V.I.S.: Mic OFF in standby. Tap Speak or say \"Hey Google, Open Jarvis\"."
             }
@@ -511,7 +511,7 @@ fun HudSystemStatusBar(
                     text = if (uiState.isNetworkOnline) "ONLINE" else "OFFLINE",
                     tint = if (uiState.isNetworkOnline) HudCyan else HudError
                 )
-                val micLive = uiState.isVoiceSessionActive && !uiState.isMuted
+                val micLive = uiState.isVoiceSessionActive && !uiState.isMuted && !uiState.isMicPausedForTask
                 StatusMetric(
                     icon = if (micLive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
                     text = if (micLive) "MIC ON" else "MIC OFF",

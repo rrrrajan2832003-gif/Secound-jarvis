@@ -14,14 +14,18 @@ object JarvisToolsSchema {
             .put(controlMediaDeclaration())
             .put(getDeviceStatusDeclaration())
             .put(searchWebDeclaration())
-            .put(tapScreenDeclaration())
+            .put(openUrlDeclaration())
+            .put(getScreenElementsDeclaration())
+            .put(tapElementDeclaration())
+            .put(tapCoordinatesDeclaration())
+            .put(typeTextDeclaration())
             .put(scrollScreenDeclaration())
             .put(systemNavigationDeclaration())
-            .put(readScreenElementsDeclaration())
             .put(saveMemoryDeclaration())
             .put(deleteMemoryDeclaration())
             .put(setReminderDeclaration())
             .put(beginLongTaskDeclaration())
+            .put(updateTaskStatusDeclaration())
             .put(waitSecondsDeclaration())
             .put(finishLongTaskDeclaration())
 
@@ -140,24 +144,71 @@ object JarvisToolsSchema {
         required = listOf("engine", "query")
     )
 
-    private fun tapScreenDeclaration(): JSONObject = functionDecl(
-        name = "tap_screen",
-        description = "Tap an element on the current phone screen by its visible label/text or screen percentage coordinates using Accessibility Service.",
+    private fun openUrlDeclaration(): JSONObject = functionDecl(
+        name = "open_url",
+        description = "Open any website URL directly in the phone's browser.",
         properties = JSONObject().apply {
             put(
-                "target_text",
-                prop("STRING", "Visible text or button label to tap on screen.")
-            )
-            put(
-                "x_percent",
-                prop("NUMBER", "Optional horizontal screen coordinate percentage (0 to 100) if target_text is not specified.")
-            )
-            put(
-                "y_percent",
-                prop("NUMBER", "Optional vertical screen coordinate percentage (0 to 100) if target_text is not specified.")
+                "url",
+                prop("STRING", "Full URL to open, e.g. 'https://example.com'.")
             )
         },
+        required = listOf("url")
+    )
+
+    private fun getScreenElementsDeclaration(): JSONObject = functionDecl(
+        name = "get_screen_elements",
+        description = "Parse the active screen and return all visible text, buttons, links, and input fields with their center (x, y) coordinates.",
+        properties = JSONObject(),
         required = emptyList()
+    )
+
+    private fun tapElementDeclaration(): JSONObject = functionDecl(
+        name = "tap_element",
+        description = "Tap any visible button, link, or UI element matching a label via AccessibilityService.",
+        properties = JSONObject().apply {
+            put(
+                "label",
+                prop("STRING", "Visible text, button label, or content description to tap.")
+            )
+        },
+        required = listOf("label")
+    )
+
+    private fun tapCoordinatesDeclaration(): JSONObject = functionDecl(
+        name = "tap_coordinates",
+        description = "Dispatch a screen tap gesture at exact pixel (x, y) coordinates returned by get_screen_elements.",
+        properties = JSONObject().apply {
+            put(
+                "x",
+                prop("INTEGER", "Exact horizontal pixel coordinate.")
+            )
+            put(
+                "y",
+                prop("INTEGER", "Exact vertical pixel coordinate.")
+            )
+        },
+        required = listOf("x", "y")
+    )
+
+    private fun typeTextDeclaration(): JSONObject = functionDecl(
+        name = "type_text",
+        description = "Focus an input field or web editor matching targetLabel, enter text (with paste fallback), and optionally submit.",
+        properties = JSONObject().apply {
+            put(
+                "targetLabel",
+                prop("STRING", "Label, hint, or placeholder of the target input box (e.g. 'Search', 'Prompt', 'Email').")
+            )
+            put(
+                "text",
+                prop("STRING", "Exact text or prompt to enter into the input box.")
+            )
+            put(
+                "submit",
+                prop("BOOLEAN", "True to trigger Enter/Search/Submit after typing.")
+            )
+        },
+        required = listOf("targetLabel", "text", "submit")
     )
 
     private fun scrollScreenDeclaration(): JSONObject = functionDecl(
@@ -182,13 +233,6 @@ object JarvisToolsSchema {
             )
         },
         required = listOf("action")
-    )
-
-    private fun readScreenElementsDeclaration(): JSONObject = functionDecl(
-        name = "read_screen_elements",
-        description = "Inspect visible text and clickable labels currently on screen so you know what can be tapped.",
-        properties = JSONObject(),
-        required = emptyList()
     )
 
     private fun saveMemoryDeclaration(): JSONObject = functionDecl(
@@ -241,6 +285,21 @@ object JarvisToolsSchema {
             )
         },
         required = listOf("task_description")
+    )
+
+    private fun updateTaskStatusDeclaration(): JSONObject = functionDecl(
+        name = "update_task_status",
+        description = "Update the mini live status pill next to the floating avatar with a crisp 2-5 word progress label in Hindi/Hinglish (e.g. 'वेबसाइट खोल रहा हूँ...', 'प्रॉम्प्ट लिख रहा हूँ...', 'जनरेट होने का इंतज़ार...', 'फ़ाइल डाउनलोड कर रहा हूँ...'). Call before every step of a multi-step or long task.",
+        properties = JSONObject().apply {
+            put(
+                "statusText",
+                prop(
+                    "STRING",
+                    "Very short progress status in clean Hindi or Hinglish (2-5 words, max ~35 chars), e.g. 'वेबसाइट खोल रहा हूँ...'."
+                )
+            )
+        },
+        required = listOf("statusText")
     )
 
     private fun waitSecondsDeclaration(): JSONObject = functionDecl(

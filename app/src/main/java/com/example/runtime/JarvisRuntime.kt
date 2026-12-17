@@ -57,13 +57,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "JarvisRuntime"
 private const val RUNTIME_PREFS = "jarvis_runtime_prefs"
 private const val KEY_AVATAR_STYLE = "avatar_style"
 private const val KEY_HINDI_CAPTION_ENABLED = "hindi_caption_enabled"
-private const val MIC_SILENCE_TIMEOUT_SECONDS = 7
+private const val MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS = 30
 private const val OVERLAY_AUTO_HIDE_SECONDS = 30
 private const val CAPTION_IDLE_HIDE_DELAY_MS = 1800L
 
@@ -90,6 +89,7 @@ data class JarvisUiState(
     val isMicPausedForTask: Boolean = false,
     val isTaskRunning: Boolean = false,
     val activeTaskDescription: String? = null,
+    val liveTaskStatusPill: String = "",
     val savedMemories: List<SavedMemory> = emptyList(),
     val micLevel: Float = 0f,
     val inputBands: List<Float> = List(24) { 0f },
@@ -147,7 +147,6 @@ class JarvisRuntime private constructor(context: Context) {
     private var liveSession: LiveAssistantSession? = null
     private var connectJob: Job? = null
     private var receiveJob: Job? = null
-    private var playbackJob: Job? = null
     private var micSendJob: Job? = null
     private var activeToolJob: Job? = null
     private var reconnectJob: Job? = null
@@ -156,7 +155,6 @@ class JarvisRuntime private constructor(context: Context) {
     private var overlayAutoHideJob: Job? = null
     private var captionHideJob: Job? = null
     private var outputDecayJob: Job? = null
-    private var audioOutputChannel: Channel<ByteArray>? = null
     private var micStreamChannel: Channel<ByteArray>? = null
 
     private val toolExecutionMutex = Mutex()
@@ -182,8 +180,6 @@ class JarvisRuntime private constructor(context: Context) {
 
     @Volatile
     private var turnCompletedWaitingPlayback = false
-
-    private val pendingAudioChunks = AtomicInteger(0)
 
     private var tts: TextToSpeech? = null
     @Volatile
@@ -546,7 +542,6 @@ class JarvisRuntime private constructor(context: Context) {
 
         isAudioPlaybackBusy = false
         turnCompletedWaitingPlayback = false
-        pendingAudioChunks.set(0)
         longTaskModeActive = false
         isReconnectingTaskSession = false
         taskProgressHistory.clear()
@@ -566,6 +561,7 @@ class JarvisRuntime private constructor(context: Context) {
                 isMicPausedForTask = false,
                 isTaskRunning = false,
                 activeTaskDescription = null,
+                liveTaskStatusPill = "",
                 savedMemories = memoryStore.getAllMemories(),
                 micLevel = 0f,
                 inputBands = List(24) { 0f },
@@ -579,10 +575,8 @@ class JarvisRuntime private constructor(context: Context) {
         }
 
         audioEngine.isMuted = !micGranted
+        audioEngine.setSpeakingOutput(false)
         audioEngine.startPlayback()
-
-        val channel = Channel<ByteArray>(Channel.UNLIMITED)
-        audioOutputChannel = channel
 
         // Start 16kHz 20ms AudioRecord immediately in parallel with the WebSocket handshake
         // so the user's first spoken word is never cut off while connecting.
@@ -595,29 +589,6 @@ class JarvisRuntime private constructor(context: Context) {
                 startMicCaptureToQueue(micChannel)
             }
         } else null
-
-        playbackJob = scope.launch(Dispatchers.IO) {
-            for (chunk in channel) {
-                isAudioPlaybackBusy = true
-                audioEngine.playPcmChunk(chunk) { telemetry ->
-                    _uiState.update {
-                        it.copy(
-                            outputLevel = telemetry.level,
-                            outputBands = telemetry.bands
-                        )
-                    }
-                    scheduleOutputTelemetryDecay()
-                }
-                val remaining = pendingAudioChunks.decrementAndGet().coerceAtLeast(0)
-                if (remaining == 0) {
-                    isAudioPlaybackBusy = false
-                    withContext(Dispatchers.Main.immediate) {
-                        onPlaybackQueueDrainedIfTurnComplete()
-                    }
-                }
-            }
-            isAudioPlaybackBusy = false
-        }
 
         timerJob = scope.launch {
             while (isActive) {
@@ -673,11 +644,8 @@ class JarvisRuntime private constructor(context: Context) {
                             floatingCaptionText = ""
                         )
                     }
-                    // Strict 7-second active mic rule: close Gemini Live & mic if nothing is spoken within 7s
-                    reset7SecondMicTimeout()
-                    if (_uiState.value.isFloatingOverlayVisible) {
-                        start30SecondOverlayAutoHideTimer()
-                    }
+                    // Unified 30-second silence rule: close Gemini Live, mic & overlay together after 30s of silence
+                    reset30SecondSilenceTimeout()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -820,7 +788,7 @@ class JarvisRuntime private constructor(context: Context) {
         }
         audioEngine.isMuted = false
         attachLiveMicStream(session)
-        reset7SecondMicTimeout()
+        reset30SecondSilenceTimeout()
     }
 
     private fun attachLiveMicStream(session: LiveAssistantSession) {
@@ -877,9 +845,9 @@ class JarvisRuntime private constructor(context: Context) {
             },
             onAudioTelemetry = { telemetry: AudioTelemetry ->
                 if (telemetry.isSpeechActive && !_uiState.value.isMuted && !_uiState.value.isMicPausedForTask) {
-                    // User is actively speaking: reset the 7s silence countdown once listening is active
+                    // User is actively speaking: reset the 30s silence countdown once listening is active
                     if (_uiState.value.sessionState is VoiceSessionState.Listening && !_uiState.value.isTaskRunning) {
-                        reset7SecondMicTimeout()
+                        reset30SecondSilenceTimeout()
                     }
                     if (!_uiState.value.isTaskRunning) {
                         cancelOverlayAutoHideTimer()
@@ -911,9 +879,30 @@ class JarvisRuntime private constructor(context: Context) {
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
                 isAudioPlaybackBusy = true
-                if (audioOutputChannel?.trySend(event.pcmBytes)?.isSuccess == true) {
-                    pendingAudioChunks.incrementAndGet()
-                }
+                // Pause outbound mic frames while Jarvis is speaking to prevent self-echo loop
+                audioEngine.setSpeakingOutput(true)
+                audioEngine.enqueuePlaybackPcm(
+                    pcmData = event.pcmBytes,
+                    onDrainStateChanged = { busy ->
+                        isAudioPlaybackBusy = busy
+                        if (!busy) {
+                            // Resume mic 250ms after AudioTrack finishes draining to block echo tail
+                            audioEngine.setSpeakingOutput(false)
+                            scope.launch(Dispatchers.Main.immediate) {
+                                onPlaybackQueueDrainedIfTurnComplete()
+                            }
+                        }
+                    },
+                    onOutputTelemetry = { telemetry ->
+                        _uiState.update {
+                            it.copy(
+                                outputLevel = telemetry.level,
+                                outputBands = telemetry.bands
+                            )
+                        }
+                        scheduleOutputTelemetryDecay()
+                    }
+                )
                 _uiState.update {
                     if (it.sessionState !is VoiceSessionState.Speaking &&
                         it.sessionState !is VoiceSessionState.ExecutingTool
@@ -924,11 +913,10 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.Interrupted -> {
-                drainAudioOutputChannel()
                 audioEngine.clearPlaybackBuffer()
+                audioEngine.setSpeakingOutput(false)
                 isAudioPlaybackBusy = false
                 turnCompletedWaitingPlayback = false
-                pendingAudioChunks.set(0)
                 finalizeStreamingTurns()
                 _uiState.update {
                     it.copy(
@@ -937,7 +925,7 @@ class JarvisRuntime private constructor(context: Context) {
                         outputBands = List(24) { 0f }
                     )
                 }
-                reset7SecondMicTimeout()
+                reset30SecondSilenceTimeout()
                 scheduleFloatingCaptionHide()
             }
 
@@ -947,7 +935,7 @@ class JarvisRuntime private constructor(context: Context) {
                     // Drop spurious foreign-script hallucination (e.g., Hangul/CJK)
                     return
                 }
-                reset7SecondMicTimeout()
+                reset30SecondSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
                 if (currentAssistantTurnBuffer.isNotEmpty()) {
@@ -1035,10 +1023,10 @@ class JarvisRuntime private constructor(context: Context) {
 
             is LiveAssistantEvent.TurnComplete -> {
                 finalizeStreamingTurns()
-                val queuePending = isAudioPlaybackBusy || pendingAudioChunks.get() > 0
-                if (queuePending) {
+                if (isAudioPlaybackBusy) {
                     turnCompletedWaitingPlayback = true
                 } else {
+                    audioEngine.setSpeakingOutput(false)
                     onAssistantTurnFinished()
                 }
             }
@@ -1050,8 +1038,8 @@ class JarvisRuntime private constructor(context: Context) {
                         silentlyReconnectLiveSessionDuringTask()
                     }
                 } else {
-                    Log.i(TAG, "Received Gemini GoAway signal; closing WebSocket cleanly immediately.")
-                    closeSessionKeepOverlayForAutoHide()
+                    Log.i(TAG, "Received Gemini GoAway signal; closing WebSocket and overlay cleanly.")
+                    closeSessionAndHideOverlay()
                 }
             }
         }
@@ -1061,8 +1049,7 @@ class JarvisRuntime private constructor(context: Context) {
         if (!turnCompletedWaitingPlayback) return
         turnCompletedWaitingPlayback = false
         scope.launch {
-            // Brief tail grace for AudioTrack hardware stream buffer
-            delay(220L)
+            delay(250L)
             if (!isAudioPlaybackBusy) {
                 onAssistantTurnFinished()
             }
@@ -1075,7 +1062,7 @@ class JarvisRuntime private constructor(context: Context) {
             return
         }
         if (longTaskModeActive) {
-            // Task is waiting for user answer or next conversational turn; re-open mic while keeping timers paused
+            // Task is ongoing; keep timers paused and resume mic after 250ms echo guard
             resumeMicAfterTaskStep()
             _uiState.update { state ->
                 if (state.sessionState !is VoiceSessionState.Idle &&
@@ -1099,23 +1086,19 @@ class JarvisRuntime private constructor(context: Context) {
             } else state
         }
         resumeMicAfterTaskStep()
-        // Strict 7-second active mic rule after Jarvis finishes replying
-        reset7SecondMicTimeout()
-        // 30-second floating overlay auto-hide countdown starts when conversation/reply ends
-        if (_uiState.value.isFloatingOverlayVisible) {
-            start30SecondOverlayAutoHideTimer()
-        }
+        // Unified 30-second silence rule: keep mic & floating avatar active for 30s of silence, then close both together
+        reset30SecondSilenceTimeout()
         scheduleFloatingCaptionHide()
     }
 
-    private fun reset7SecondMicTimeout() {
+    private fun reset30SecondSilenceTimeout() {
         if (_uiState.value.isTaskRunning || longTaskModeActive) {
             cancelMicSilenceTimeout()
             return
         }
         micTimeoutJob?.cancel()
         micTimeoutJob = scope.launch {
-            for (remaining in MIC_SILENCE_TIMEOUT_SECONDS downTo 1) {
+            for (remaining in MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS downTo 1) {
                 val state = _uiState.value
                 if (state.isTaskRunning || longTaskModeActive) {
                     _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
@@ -1137,7 +1120,7 @@ class JarvisRuntime private constructor(context: Context) {
                 _uiState.update { it.copy(micTimeoutRemainingSeconds = remaining) }
                 delay(1000L)
             }
-            closeSessionKeepOverlayForAutoHide()
+            closeSessionAndHideOverlay()
         }
     }
 
@@ -1149,33 +1132,13 @@ class JarvisRuntime private constructor(context: Context) {
         }
     }
 
-    private fun closeSessionKeepOverlayForAutoHide() {
+    private fun closeSessionAndHideOverlay() {
         if (_uiState.value.isTaskRunning || longTaskModeActive) {
             Log.i(TAG, "Ignoring idle timeout because a long-running task is active.")
             return
         }
-        Log.i(TAG, "7-second silence timeout or GoAway: closing Gemini Live session & turning OFF mic.")
-        cancelMicSilenceTimeout()
-        cleanupLiveResources()
-        isAudioPlaybackBusy = false
-        turnCompletedWaitingPlayback = false
-        _uiState.update {
-            it.copy(
-                isBackgroundSession = false,
-                isMicPausedForTask = false,
-                isTaskRunning = false,
-                activeTaskDescription = null,
-                sessionState = VoiceSessionState.Idle,
-                micLevel = 0f,
-                inputBands = List(24) { 0f },
-                outputLevel = 0f,
-                outputBands = List(24) { 0f },
-                floatingCaptionText = ""
-            )
-        }
-        if (_uiState.value.isFloatingOverlayVisible && overlayAutoHideJob?.isActive != true) {
-            start30SecondOverlayAutoHideTimer()
-        }
+        Log.i(TAG, "30-second silence timeout or GoAway: closing Gemini Live session, mic & floating avatar simultaneously.")
+        endVoiceSession(closeConsole = false, hideOverlay = true)
     }
 
     private fun start30SecondOverlayAutoHideTimer() {
@@ -1223,17 +1186,17 @@ class JarvisRuntime private constructor(context: Context) {
         activeToolJob = null
         taskProgressHistory.clear()
 
-        drainAudioOutputChannel()
         audioEngine.clearPlaybackBuffer()
+        audioEngine.setSpeakingOutput(false)
         isAudioPlaybackBusy = false
         turnCompletedWaitingPlayback = false
-        pendingAudioChunks.set(0)
 
         val currentSession = liveSession
         _uiState.update {
             it.copy(
                 isTaskRunning = false,
                 activeTaskDescription = null,
+                liveTaskStatusPill = "",
                 isMicPausedForTask = false,
                 lastActionSummary = "Task stopped",
                 liveAssistantSubtitle = "Task stopped",
@@ -1248,12 +1211,12 @@ class JarvisRuntime private constructor(context: Context) {
 
         if (currentSession != null) {
             resumeMicAfterTaskStep()
-            reset7SecondMicTimeout()
+            reset30SecondSilenceTimeout()
         } else {
             cancelMicSilenceTimeout()
-        }
-        if (_uiState.value.isFloatingOverlayVisible) {
-            start30SecondOverlayAutoHideTimer()
+            if (_uiState.value.isFloatingOverlayVisible) {
+                start30SecondOverlayAutoHideTimer()
+            }
         }
     }
 
@@ -1325,7 +1288,6 @@ class JarvisRuntime private constructor(context: Context) {
             try {
                 val apiKey = apiKeyManager.getActiveKey()
                 if (apiKey.isBlank()) {
-                    isReconnectingTaskSession = false
                     return@launch
                 }
 
@@ -1344,14 +1306,34 @@ class JarvisRuntime private constructor(context: Context) {
 
                 val checkpoint = buildTaskCheckpoint()
                 val state = _uiState.value
-                val newSession = repository.connectLiveSession(
-                    apiKey = apiKey,
-                    voice = state.selectedVoice,
-                    hindiCaptionsEnabled = state.hindiCaptionEnabled,
-                    savedMemories = memoryStore.getAllMemories(),
-                    recentTurns = memoryStore.getRecentTurns(10),
-                    activeTaskCheckpoint = checkpoint
-                )
+                var connectedSession: LiveAssistantSession? = null
+                for (attempt in 1..3) {
+                    currentCoroutineContext().ensureActive()
+                    val candidate = runCatching {
+                        repository.connectLiveSession(
+                            apiKey = apiKey,
+                            voice = state.selectedVoice,
+                            hindiCaptionsEnabled = state.hindiCaptionEnabled,
+                            savedMemories = memoryStore.getAllMemories(),
+                            recentTurns = memoryStore.getRecentTurns(10),
+                            activeTaskCheckpoint = checkpoint
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Mid-task reconnect attempt $attempt failed", err)
+                    }.getOrNull()
+
+                    if (candidate != null) {
+                        connectedSession = candidate
+                        break
+                    }
+                    delay(1200L * attempt)
+                }
+
+                val newSession = connectedSession ?: run {
+                    Log.e(TAG, "Exhausted mid-task WebSocket reconnect retries")
+                    return@launch
+                }
+
                 liveSession = newSession
                 receiveJob = launchReceiveJob(newSession)
 
@@ -1360,7 +1342,7 @@ class JarvisRuntime private constructor(context: Context) {
                 }
 
                 if (activeToolJob?.isActive != true && longTaskModeActive) {
-                    val resumePrompt = "[Session rotated seamlessly. Continue active task '${_uiState.value.activeTaskDescription ?: "task"}'. Completed steps: ${taskProgressHistory.takeLast(10).joinToString("; ")}. Proceed with next step or call finish_long_task when done.]"
+                    val resumePrompt = "[Session rotated seamlessly. Continue active task '${_uiState.value.activeTaskDescription ?: "task"}'. Completed steps: ${taskProgressHistory.takeLast(10).joinToString("; ")}. Inspect screen if needed and proceed without stopping until done, then call finish_long_task.]"
                     withContext(Dispatchers.IO) {
                         runCatching {
                             repository.sendTextPrompt(newSession, resumePrompt, turnComplete = true)
@@ -1397,7 +1379,8 @@ class JarvisRuntime private constructor(context: Context) {
                 _uiState.update {
                     it.copy(
                         isTaskRunning = true,
-                        activeTaskDescription = desc
+                        activeTaskDescription = desc,
+                        liveTaskStatusPill = it.liveTaskStatusPill.ifBlank { "टास्क शुरू कर रहा हूँ..." }
                     )
                 }
             } else {
@@ -1411,17 +1394,33 @@ class JarvisRuntime private constructor(context: Context) {
                 for ((index, call) in calls.withIndex()) {
                     currentCoroutineContext().ensureActive()
 
-                    if (index > 0) {
-                        delay(300L)
-                    } else if (lastToolFinishedAtMs > 0L) {
-                        val sinceLast = SystemClock.uptimeMillis() - lastToolFinishedAtMs
-                        if (sinceLast in 0L until 300L) {
-                            delay(300L - sinceLast)
+                    if (call.name != "update_task_status") {
+                        if (index > 0 && calls[index - 1].name != "update_task_status") {
+                            delay(300L)
+                        } else if (index == 0 && lastToolFinishedAtMs > 0L) {
+                            val sinceLast = SystemClock.uptimeMillis() - lastToolFinishedAtMs
+                            if (sinceLast in 0L until 300L) {
+                                delay(300L - sinceLast)
+                            }
                         }
                     }
 
-                    if (call.name == "finish_long_task") {
+                    if (call.name == "update_task_status") {
+                        val statusText = call.args.optString("statusText").trim().ifBlank { "कार्य प्रगति पर है..." }
+                        _uiState.update {
+                            it.copy(
+                                isTaskRunning = true,
+                                liveTaskStatusPill = statusText
+                            )
+                        }
+                    } else if (call.name == "wait_seconds") {
+                        val note = call.args.optString("status_note").trim()
+                        if (note.isNotBlank() && _uiState.value.liveTaskStatusPill.isBlank()) {
+                            _uiState.update { it.copy(liveTaskStatusPill = note) }
+                        }
+                    } else if (call.name == "finish_long_task") {
                         longTaskModeActive = false
+                        _uiState.update { it.copy(liveTaskStatusPill = "") }
                     }
 
                     _uiState.update {
@@ -1510,6 +1509,7 @@ class JarvisRuntime private constructor(context: Context) {
                 state.copy(
                     isTaskRunning = keepRunning,
                     activeTaskDescription = if (keepRunning) state.activeTaskDescription else null,
+                    liveTaskStatusPill = if (keepRunning) state.liveTaskStatusPill else "",
                     sessionState = nextSessionState
                 )
             }
@@ -1518,30 +1518,27 @@ class JarvisRuntime private constructor(context: Context) {
 
     private fun friendlyToolLabel(name: String): String = when (name) {
         "open_app" -> "Open App"
+        "open_url" -> "Open URL"
         "make_phone_call" -> "Phone Call"
         "send_message" -> "Send Message"
         "control_device_setting" -> "Device Setting"
         "control_media" -> "Media Control"
         "get_device_status" -> "System Status"
         "search_web" -> "Web Search"
-        "tap_screen" -> "Tap Screen"
+        "get_screen_elements", "read_screen_elements" -> "Inspect Screen"
+        "tap_element", "tap_screen" -> "Tap Element"
+        "tap_coordinates" -> "Tap Coordinates"
+        "type_text" -> "Type Text"
         "scroll_screen" -> "Scroll Screen"
         "system_navigation" -> "Navigation"
-        "read_screen_elements" -> "Read Screen"
         "save_memory" -> "Save Memory"
         "delete_memory" -> "Delete Memory"
         "set_reminder" -> "Set Reminder"
         "begin_long_task" -> "Start Long Task"
+        "update_task_status" -> "Task Status"
         "wait_seconds" -> "Task Wait"
         "finish_long_task" -> "Finish Task"
         else -> name
-    }
-
-    private fun drainAudioOutputChannel() {
-        val channel = audioOutputChannel ?: return
-        while (true) {
-            if (channel.tryReceive().isFailure) break
-        }
     }
 
     private fun finalizeStreamingTurns() {
@@ -1688,6 +1685,7 @@ class JarvisRuntime private constructor(context: Context) {
                 isMicPausedForTask = false,
                 isTaskRunning = false,
                 activeTaskDescription = null,
+                liveTaskStatusPill = "",
                 isFloatingOverlayVisible = if (hideOverlay) false else it.isFloatingOverlayVisible,
                 autoHideCountdownSeconds = if (hideOverlay) null else it.autoHideCountdownSeconds,
                 micTimeoutRemainingSeconds = null,
@@ -1719,13 +1717,8 @@ class JarvisRuntime private constructor(context: Context) {
         timerJob = null
         receiveJob?.cancel()
         receiveJob = null
-        playbackJob?.cancel()
-        playbackJob = null
         outputDecayJob?.cancel()
         outputDecayJob = null
-        audioOutputChannel?.close()
-        audioOutputChannel = null
-        pendingAudioChunks.set(0)
         isAudioPlaybackBusy = false
         turnCompletedWaitingPlayback = false
         audioEngine.stopAll()

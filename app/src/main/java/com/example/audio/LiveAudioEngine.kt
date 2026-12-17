@@ -11,12 +11,16 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -43,55 +47,132 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
     private var captureJob: Job? = null
 
     private val playbackLock = Any()
+    private val playbackQueue = LinkedBlockingQueue<ByteArray>()
+    private val poisonPill = ByteArray(0)
+    private val isPlaybackWorkerRunning = AtomicBoolean(false)
+
+    @Volatile
+    private var playbackWorkerThread: Thread? = null
+
+    @Volatile
+    private var latestDrainCallback: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var latestTelemetryCallback: ((AudioTelemetry) -> Unit)? = null
 
     @Volatile
     var isMuted: Boolean = false
 
-    fun startPlayback() {
-        synchronized(playbackLock) {
-            if (audioTrack != null) return
+    @Volatile
+    private var isSpeakingOutput: Boolean = false
 
-            val minBuffer = AudioTrack.getMinBufferSize(
-                OUTPUT_SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(1920)
+    @Volatile
+    private var suppressCaptureUntilMs: Long = 0L
 
-            val builder = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(OUTPUT_SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuffer)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+    fun setSpeakingOutput(speaking: Boolean) {
+        if (speaking) {
+            isSpeakingOutput = true
+        } else {
+            val wasSpeaking = isSpeakingOutput
+            isSpeakingOutput = false
+            if (wasSpeaking || suppressCaptureUntilMs == 0L) {
+                suppressCaptureUntilMs = SystemClock.uptimeMillis() + 250L
             }
-
-            val track = builder.build()
-
-            runCatching { track.play() }
-                .onFailure { Log.w(TAG, "Failed to start AudioTrack playback", it) }
-            audioTrack = track
         }
     }
 
-    fun playPcmChunk(
+    fun startPlayback() {
+        synchronized(playbackLock) {
+            if (audioTrack == null) {
+                val minBuffer = AudioTrack.getMinBufferSize(
+                    OUTPUT_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(1920)
+
+                val builder = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(OUTPUT_SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuffer)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                }
+
+                val track = builder.build()
+
+                runCatching { track.play() }
+                    .onFailure { Log.w(TAG, "Failed to start AudioTrack playback", it) }
+                audioTrack = track
+            }
+        }
+        ensurePlaybackWorkerStarted()
+    }
+
+    private fun ensurePlaybackWorkerStarted() {
+        if (isPlaybackWorkerRunning.compareAndSet(false, true)) {
+            playbackQueue.clear()
+            val worker = Thread({
+                Log.i(TAG, "Started 24kHz BlockingQueue playback worker")
+                try {
+                    while (isPlaybackWorkerRunning.get()) {
+                        val firstChunk = playbackQueue.take()
+                        if (firstChunk === poisonPill || !isPlaybackWorkerRunning.get()) break
+
+                        latestDrainCallback?.invoke(true)
+                        var currentChunk: ByteArray? = firstChunk
+                        while (currentChunk != null && currentChunk !== poisonPill && isPlaybackWorkerRunning.get()) {
+                            writePcmBlocking(currentChunk)
+                            latestTelemetryCallback?.invoke(computeTelemetry(currentChunk, threshold = 0.02f))
+                            currentChunk = playbackQueue.poll(180L, TimeUnit.MILLISECONDS)
+                        }
+                        if (currentChunk === poisonPill) break
+                        if (playbackQueue.isEmpty()) {
+                            latestDrainCallback?.invoke(false)
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                    // Clean shutdown
+                } catch (e: Exception) {
+                    Log.e(TAG, "Playback worker exited with error", e)
+                } finally {
+                    isPlaybackWorkerRunning.set(false)
+                    latestDrainCallback?.invoke(false)
+                }
+            }, "JarvisAudioPlaybackWorker")
+            worker.isDaemon = true
+            worker.start()
+            playbackWorkerThread = worker
+        }
+    }
+
+    fun enqueuePlaybackPcm(
         pcmData: ByteArray,
+        onDrainStateChanged: (isBusy: Boolean) -> Unit,
         onOutputTelemetry: ((AudioTelemetry) -> Unit)? = null
     ) {
         if (pcmData.isEmpty()) return
+        startPlayback()
+        latestDrainCallback = onDrainStateChanged
+        latestTelemetryCallback = onOutputTelemetry
+        onDrainStateChanged(true)
+        playbackQueue.offer(pcmData)
+    }
 
+    private fun writePcmBlocking(pcmData: ByteArray) {
+        if (pcmData.isEmpty()) return
         synchronized(playbackLock) {
             val track = audioTrack ?: return
             if (track.state == AudioTrack.STATE_INITIALIZED) {
@@ -99,7 +180,7 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
                     runCatching { track.play() }
                 }
                 var offset = 0
-                while (offset < pcmData.size) {
+                while (offset < pcmData.size && isPlaybackWorkerRunning.get()) {
                     val written = track.write(
                         pcmData,
                         offset,
@@ -111,22 +192,36 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
                 }
             }
         }
+    }
+
+    fun playPcmChunk(
+        pcmData: ByteArray,
+        onOutputTelemetry: ((AudioTelemetry) -> Unit)? = null
+    ) {
+        if (pcmData.isEmpty()) return
+        startPlayback()
+        writePcmBlocking(pcmData)
         onOutputTelemetry?.invoke(computeTelemetry(pcmData, threshold = 0.02f))
     }
 
     fun clearPlaybackBuffer() {
+        playbackQueue.clear()
         synchronized(playbackLock) {
-            val track = audioTrack ?: return
-            runCatching {
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.pause()
-                    track.flush()
-                    track.play()
+            val track = audioTrack
+            if (track != null) {
+                runCatching {
+                    if (track.state == AudioTrack.STATE_INITIALIZED) {
+                        track.pause()
+                        track.flush()
+                        track.play()
+                    }
+                }.onFailure {
+                    Log.w(TAG, "Failed to flush AudioTrack", it)
                 }
-            }.onFailure {
-                Log.w(TAG, "Failed to flush AudioTrack", it)
             }
         }
+        setSpeakingOutput(false)
+        latestDrainCallback?.invoke(false)
     }
 
     @SuppressLint("MissingPermission")
@@ -169,7 +264,8 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
                         val evenCount = readCount and 1.inv()
                         if (evenCount <= 0) continue
 
-                        if (isMuted) {
+                        val echoGated = isSpeakingOutput || SystemClock.uptimeMillis() < suppressCaptureUntilMs
+                        if (isMuted || echoGated) {
                             onAudioTelemetry(AudioTelemetry())
                             continue
                         }
@@ -315,6 +411,15 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
 
     fun stopAll() {
         stopCapture()
+        isPlaybackWorkerRunning.set(false)
+        playbackQueue.clear()
+        playbackQueue.offer(poisonPill)
+        playbackWorkerThread?.interrupt()
+        playbackWorkerThread = null
+        latestDrainCallback = null
+        latestTelemetryCallback = null
+        isSpeakingOutput = false
+        suppressCaptureUntilMs = 0L
         synchronized(playbackLock) {
             runCatching {
                 audioTrack?.let {

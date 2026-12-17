@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -59,10 +60,12 @@ class FloatingMicService : Service() {
 
     private var rootContainer: LinearLayout? = null
     private var avatarView: FloatingAvatarView? = null
+    private var taskStatusPillView: TextView? = null
     private var captionBannerView: TextView? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
 
     private var stateObserverJob: Job? = null
+    private var dismissPopupJob: Job? = null
     private var isOverlayAttached = false
     private var hasEnteredActiveWindow = false
     private var taskWakeLock: PowerManager.WakeLock? = null
@@ -151,6 +154,11 @@ class FloatingMicService : Service() {
                 hasEnteredActiveWindow = true
                 wakeScreenOverLockIfNeeded()
                 runtime.wakeFromBackground(inlineCommand = null)
+                dismissPopupJob?.cancel()
+                dismissPopupJob = serviceScope.launch {
+                    delay(450L)
+                    JarvisAccessibilityService.instance?.dispatchNeutralScreenDismissTap()
+                }
                 return START_NOT_STICKY
             }
             ACTION_STOP_SERVICE -> {
@@ -227,6 +235,35 @@ class FloatingMicService : Service() {
             val avatar = FloatingAvatarView(this)
             container.addView(avatar, LinearLayout.LayoutParams(fixedSizePx, fixedSizePx))
 
+            // Mini live task status pill shown ONLY while isTaskRunning == true
+            val taskStatusPill = TextView(this).apply {
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#E0F7FA"))
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MARQUEE
+                marqueeRepeatLimit = -1
+                isSelected = true
+                isHorizontalFadingEdgeEnabled = true
+                maxWidth = (180 * density).toInt()
+                setPadding(
+                    (10 * density).toInt(),
+                    (3.5f * density).toInt(),
+                    (10 * density).toInt(),
+                    (3.5f * density).toInt()
+                )
+                background = createPillBackground("#CC07101C", "#8800E5FF", 999f * density)
+                visibility = View.GONE
+            }
+            val pillParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (4 * density).toInt()
+            }
+            container.addView(taskStatusPill, pillParams)
+
             // Clean live voice transcript box ONLY (zero buttons, hidden when Caption OFF or nobody speaking)
             val captionStrip = TextView(this).apply {
                 textSize = 11.5f
@@ -273,6 +310,7 @@ class FloatingMicService : Service() {
                 wm.addView(container, params)
                 rootContainer = container
                 avatarView = avatar
+                taskStatusPillView = taskStatusPill
                 captionBannerView = captionStrip
                 overlayLayoutParams = params
                 isOverlayAttached = true
@@ -288,6 +326,20 @@ class FloatingMicService : Service() {
             muted = state.isMuted,
             level = state.combinedAudioLevel
         )
+
+        val pillText = if (state.isTaskRunning) state.liveTaskStatusPill.trim() else ""
+        taskStatusPillView?.apply {
+            if (pillText.isNotBlank()) {
+                if (text.toString() != pillText) {
+                    text = pillText
+                }
+                isSelected = true
+                visibility = View.VISIBLE
+            } else {
+                text = ""
+                visibility = View.GONE
+            }
+        }
 
         captionBannerView?.apply {
             val liveVoiceText = if (state.hindiCaptionEnabled) state.floatingCaptionText.trim() else ""
@@ -401,6 +453,7 @@ class FloatingMicService : Service() {
         }
         rootContainer = null
         avatarView = null
+        taskStatusPillView = null
         captionBannerView = null
         overlayLayoutParams = null
         isOverlayAttached = false
@@ -476,13 +529,13 @@ class FloatingMicService : Service() {
         val statusLine = when {
             isTaskRunning -> "Task running (tap avatar to stop): ${taskDescription ?: "In progress"}"
             isActive && isMuted -> "J.A.R.V.I.S. active (mic muted). Tap avatar to resume."
-            isActive -> "Listening (7s mic auto-off active)…"
+            isActive -> "Listening (30s mic & overlay auto-off active)…"
             autoHideRemaining != null -> "Mic OFF • Floating avatar hides in ${autoHideRemaining}s"
             else -> getString(R.string.overlay_notification_body)
         }
 
         val toggleLabel = when {
-            !isActive -> "Speak 7s"
+            !isActive -> "Speak 30s"
             isMuted -> "Unmute"
             else -> "Mute"
         }
@@ -499,6 +552,7 @@ class FloatingMicService : Service() {
     }
 
     override fun onDestroy() {
+        dismissPopupJob?.cancel()
         stateObserverJob?.cancel()
         serviceScope.cancel()
         syncTaskWakeLock(false)
