@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -54,7 +53,6 @@ class FloatingMicService : Service() {
 
     private var rootContainer: LinearLayout? = null
     private var avatarView: FloatingAvatarView? = null
-    private var captionButtonView: TextView? = null
     private var captionBannerView: TextView? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
 
@@ -211,7 +209,8 @@ class FloatingMicService : Service() {
 
     private fun syncFloatingOverlay(state: JarvisUiState) {
         val canDraw = Settings.canDrawOverlays(this)
-        val shouldShow = canDraw && (state.isFloatingOverlayVisible || state.isFloatingOrbEnabled)
+        // Show floating avatar ONLY when explicitly popped by "Jarvis" wake/session; never stuck permanently
+        val shouldShow = canDraw && state.isFloatingOverlayVisible
 
         if (!shouldShow) {
             detachOverlay()
@@ -231,37 +230,19 @@ class FloatingMicService : Service() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
 
-            // Strictly fixed 68dp x 68dp avatar view
+            // Strictly fixed 68dp x 68dp avatar view (zero zoom/scale changes)
             val fixedSizePx = (68f * density).toInt()
             val avatar = FloatingAvatarView(this)
             container.addView(avatar, LinearLayout.LayoutParams(fixedSizePx, fixedSizePx))
 
-            // Dedicated Hindi Devanagari Caption (CC / हिंदी) toggle button neatly below avatar
-            val ccBtn = TextView(this).apply {
-                textSize = 10.5f
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-                setOnClickListener {
-                    runtime.toggleHindiCaptions()
-                }
-            }
-            val ccParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = (4 * density).toInt()
-            }
-            container.addView(ccBtn, ccParams)
-
-            // Compact Devanagari / live subtitle strip neatly below toggle when active
+            // Clean live voice transcript box ONLY (zero buttons, hidden when Caption OFF or nobody speaking)
             val captionStrip = TextView(this).apply {
-                textSize = 11f
+                textSize = 11.5f
                 setTextColor(Color.parseColor("#E0F7FA"))
                 gravity = Gravity.CENTER
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = (210 * density).toInt()
+                maxWidth = (220 * density).toInt()
                 setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
                 background = createPillBackground("#050B14", "#00E5FF", 12f * density)
                 visibility = View.GONE
@@ -270,7 +251,7 @@ class FloatingMicService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = (4 * density).toInt()
+                topMargin = (5 * density).toInt()
             }
             container.addView(captionStrip, stripParams)
 
@@ -300,7 +281,6 @@ class FloatingMicService : Service() {
                 wm.addView(container, params)
                 rootContainer = container
                 avatarView = avatar
-                captionButtonView = ccBtn
                 captionBannerView = captionStrip
                 overlayLayoutParams = params
                 isOverlayAttached = true
@@ -317,31 +297,13 @@ class FloatingMicService : Service() {
             level = state.combinedAudioLevel
         )
 
-        captionButtonView?.apply {
-            val on = state.hindiCaptionEnabled
-            text = if (on) "CC हिंदी • ON" else "CC हिंदी"
-            setTextColor(if (on) Color.parseColor("#050B14") else Color.parseColor("#00E5FF"))
-            background = createPillBackground(
-                fillHex = if (on) "#00E5FF" else "#0A1424",
-                strokeHex = "#00E5FF",
-                cornerRadiusPx = 14f * density
-            )
-        }
-
         captionBannerView?.apply {
-            val captionText = when {
-                state.hindiCaptionEnabled && state.liveAssistantSubtitle.isNotBlank() ->
-                    state.liveAssistantSubtitle
-                state.hindiCaptionEnabled && state.liveUserSubtitle.isNotBlank() ->
-                    state.liveUserSubtitle
-                !state.lastActionSummary.isNullOrBlank() && state.isVoiceSessionActive ->
-                    state.lastActionSummary
-                else -> ""
-            }
-            if (captionText.isNotBlank()) {
-                text = captionText
+            val liveVoiceText = if (state.hindiCaptionEnabled) state.floatingCaptionText.trim() else ""
+            if (liveVoiceText.isNotBlank()) {
+                text = liveVoiceText
                 visibility = View.VISIBLE
             } else {
+                text = ""
                 visibility = View.GONE
             }
         }
@@ -419,7 +381,6 @@ class FloatingMicService : Service() {
         }
         rootContainer = null
         avatarView = null
-        captionButtonView = null
         captionBannerView = null
         overlayLayoutParams = null
         isOverlayAttached = false

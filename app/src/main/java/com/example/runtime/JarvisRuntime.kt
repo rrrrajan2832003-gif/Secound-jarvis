@@ -49,6 +49,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "JarvisRuntime"
 private const val RUNTIME_PREFS = "jarvis_runtime_prefs"
@@ -56,7 +57,9 @@ private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
 private const val KEY_FLOATING_ORB_ENABLED = "floating_orb_enabled"
 private const val KEY_AVATAR_STYLE = "avatar_style"
 private const val KEY_HINDI_CAPTION_ENABLED = "hindi_caption_enabled"
-private const val AUTO_HIDE_SECONDS = 30
+private const val MIC_SILENCE_TIMEOUT_SECONDS = 7
+private const val OVERLAY_AUTO_HIDE_SECONDS = 30
+private const val CAPTION_IDLE_HIDE_DELAY_MS = 1800L
 
 data class JarvisUiState(
     val selectedVoice: AssistantVoice = AssistantVoice.CHARON,
@@ -68,6 +71,7 @@ data class JarvisUiState(
     val isFloatingOrbEnabled: Boolean = false,
     val isFloatingOverlayVisible: Boolean = false,
     val autoHideCountdownSeconds: Int? = null,
+    val micTimeoutRemainingSeconds: Int? = null,
     val isWakeWordListening: Boolean = false,
     val isAppInForeground: Boolean = true,
     val isBackgroundSession: Boolean = false,
@@ -86,6 +90,7 @@ data class JarvisUiState(
     val outputBands: List<Float> = List(24) { 0f },
     val liveUserSubtitle: String = "",
     val liveAssistantSubtitle: String = "",
+    val floatingCaptionText: String = "",
     val lastActionSummary: String? = null,
     val transcriptTurns: List<TranscriptTurn> = emptyList(),
     val actionLogs: List<ToolActionLog> = emptyList(),
@@ -137,9 +142,19 @@ class JarvisRuntime private constructor(context: Context) {
     private var receiveJob: Job? = null
     private var playbackJob: Job? = null
     private var timerJob: Job? = null
-    private var autoHideCountdownJob: Job? = null
+    private var micTimeoutJob: Job? = null
+    private var overlayAutoHideJob: Job? = null
+    private var captionHideJob: Job? = null
     private var outputDecayJob: Job? = null
     private var audioOutputChannel: Channel<ByteArray>? = null
+
+    @Volatile
+    private var isAudioPlaybackBusy = false
+
+    @Volatile
+    private var turnCompletedWaitingPlayback = false
+
+    private val pendingAudioChunks = AtomicInteger(0)
 
     private var tts: TextToSpeech? = null
     @Volatile
@@ -171,7 +186,7 @@ class JarvisRuntime private constructor(context: Context) {
             tts = TextToSpeech(appContext) { status ->
                 ttsReady = (status == TextToSpeech.SUCCESS)
                 if (ttsReady) {
-                    val locale = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale.getDefault()
+                    val locale = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale("en", "IN")
                     tts?.language = locale
                 }
             }
@@ -179,10 +194,21 @@ class JarvisRuntime private constructor(context: Context) {
     }
 
     private fun speakOffline(text: String) {
-        if (!ttsReady || text.isBlank()) return
-        runCatching {
-            tts?.language = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale.US
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_offline_${System.currentTimeMillis()}")
+        if (text.isBlank()) return
+        captionHideJob?.cancel()
+        if (_uiState.value.hindiCaptionEnabled) {
+            _uiState.update { it.copy(floatingCaptionText = text) }
+        }
+        if (ttsReady) {
+            runCatching {
+                tts?.language = if (_uiState.value.hindiCaptionEnabled) Locale("hi", "IN") else Locale("en", "IN")
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_offline_${System.currentTimeMillis()}")
+            }
+        }
+        // Clear floating caption shortly after offline speech completes
+        captionHideJob = scope.launch {
+            delay(3200L)
+            _uiState.update { it.copy(floatingCaptionText = "") }
         }
     }
 
@@ -300,7 +326,9 @@ class JarvisRuntime private constructor(context: Context) {
         _uiState.update {
             it.copy(
                 isFloatingOrbEnabled = enabled,
-                isFloatingOverlayVisible = enabled || it.isVoiceSessionActive
+                // Keep overlay hidden during standby; it pops up only when "Jarvis" is called
+                isFloatingOverlayVisible = if (!enabled) false else it.isVoiceSessionActive,
+                autoHideCountdownSeconds = if (!enabled) null else it.autoHideCountdownSeconds
             )
         }
     }
@@ -356,12 +384,14 @@ class JarvisRuntime private constructor(context: Context) {
         _uiState.update {
             it.copy(
                 isFloatingOverlayVisible = true,
-                isBackgroundSession = true
+                isBackgroundSession = true,
+                liveUserSubtitle = "",
+                liveAssistantSubtitle = "",
+                floatingCaptionText = ""
             )
         }
 
         if (!isOnline || apiKey.isBlank()) {
-            // Instant offline greeting + lock-screen readiness
             val offlineMsg = if (_uiState.value.hindiCaptionEnabled) {
                 "जी सर, मैं ऑफ़लाइन तैयार हूँ। बैटरी ${_uiState.value.batteryPercent} प्रतिशत है।"
             } else {
@@ -374,7 +404,7 @@ class JarvisRuntime private constructor(context: Context) {
                 )
             }
             speakOffline(offlineMsg)
-            start30SecondAutoHideTimer()
+            start30SecondOverlayAutoHideTimer()
             return
         }
 
@@ -451,10 +481,15 @@ class JarvisRuntime private constructor(context: Context) {
 
         val voice = state.selectedVoice
         val hindiCaptions = state.hindiCaptionEnabled
+        cancelMicSilenceTimeout()
+        cancelOverlayAutoHideTimer()
+        captionHideJob?.cancel()
         cleanupLiveResources()
         refreshCapabilities()
-        cancelAutoHideTimer()
 
+        isAudioPlaybackBusy = false
+        turnCompletedWaitingPlayback = false
+        pendingAudioChunks.set(0)
         currentAssistantTurnBuffer.clear()
         currentUserTurnBuffer.clear()
 
@@ -462,7 +497,7 @@ class JarvisRuntime private constructor(context: Context) {
             it.copy(
                 isConsoleActive = openConsole || it.isConsoleActive,
                 isBackgroundSession = backgroundTriggered,
-                isFloatingOverlayVisible = backgroundTriggered || it.isFloatingOrbEnabled || !it.isAppInForeground,
+                isFloatingOverlayVisible = backgroundTriggered || it.isFloatingOverlayVisible,
                 micPermissionDeniedNotice = !micGranted,
                 sessionState = VoiceSessionState.Connecting,
                 isMuted = !micGranted,
@@ -472,6 +507,7 @@ class JarvisRuntime private constructor(context: Context) {
                 outputBands = List(24) { 0f },
                 liveUserSubtitle = "",
                 liveAssistantSubtitle = "",
+                floatingCaptionText = "",
                 sessionTimerSeconds = 0
             )
         }
@@ -484,6 +520,7 @@ class JarvisRuntime private constructor(context: Context) {
 
         playbackJob = scope.launch(Dispatchers.IO) {
             for (chunk in channel) {
+                isAudioPlaybackBusy = true
                 audioEngine.playPcmChunk(chunk) { telemetry ->
                     _uiState.update {
                         it.copy(
@@ -493,7 +530,15 @@ class JarvisRuntime private constructor(context: Context) {
                     }
                     scheduleOutputTelemetryDecay()
                 }
+                val remaining = pendingAudioChunks.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    isAudioPlaybackBusy = false
+                    withContext(Dispatchers.Main.immediate) {
+                        onPlaybackQueueDrainedIfTurnComplete()
+                    }
+                }
             }
+            isAudioPlaybackBusy = false
         }
 
         timerJob = scope.launch {
@@ -529,12 +574,14 @@ class JarvisRuntime private constructor(context: Context) {
                         throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "Live receive stream ended with error", e)
+                        cleanupLiveResources()
                         _uiState.update {
                             if (it.sessionState !is VoiceSessionState.Idle) {
                                 it.copy(
                                     sessionState = VoiceSessionState.Error(
                                         e.localizedMessage ?: "Voice connection interrupted. Tap Speak to retry."
-                                    )
+                                    ),
+                                    floatingCaptionText = ""
                                 )
                             } else it
                         }
@@ -555,32 +602,30 @@ class JarvisRuntime private constructor(context: Context) {
                         }
                     }
                 } else {
-                    val readyCaption = if (hindiCaptions) {
-                        "जी सर, सुन रहा हूँ। बोलिए।"
-                    } else if (backgroundTriggered) {
-                        "Yes sir? Listening…"
-                    } else {
-                        "Online and listening in English & Hinglish."
-                    }
                     _uiState.update {
                         it.copy(
                             sessionState = VoiceSessionState.Listening,
-                            liveAssistantSubtitle = readyCaption
+                            liveAssistantSubtitle = "",
+                            floatingCaptionText = ""
                         )
                     }
-                    if (backgroundTriggered) {
-                        start30SecondAutoHideTimer()
+                    // Strict 7-second active mic rule: close Gemini Live & mic if nothing is spoken within 7s
+                    reset7SecondMicTimeout()
+                    if (_uiState.value.isFloatingOverlayVisible) {
+                        start30SecondOverlayAutoHideTimer()
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Gemini Live session", e)
+                cleanupLiveResources()
                 _uiState.update {
                     it.copy(
                         sessionState = VoiceSessionState.Error(
                             e.localizedMessage ?: "Could not connect to Gemini Live API."
-                        )
+                        ),
+                        floatingCaptionText = ""
                     )
                 }
             }
@@ -614,7 +659,7 @@ class JarvisRuntime private constructor(context: Context) {
                     )
                 }
                 speakOffline(spoken)
-                start30SecondAutoHideTimer()
+                start30SecondOverlayAutoHideTimer()
             } else {
                 val msg = if (_uiState.value.hindiCaptionEnabled) {
                     "जी सर, इस कमांड के लिए इंटरनेट और एपीआई कुंजी आवश्यक है।"
@@ -647,9 +692,6 @@ class JarvisRuntime private constructor(context: Context) {
 
     fun toggleFromFloatingOrb(): Boolean {
         val state = _uiState.value
-        if (state.isFloatingOverlayVisible) {
-            cancelAutoHideTimer()
-        }
         return if (!state.isVoiceSessionActive) {
             if (apiKeyManager.getActiveKey().isBlank()) {
                 false
@@ -679,6 +721,7 @@ class JarvisRuntime private constructor(context: Context) {
         }
         audioEngine.isMuted = false
         startMicCapture(session)
+        reset7SecondMicTimeout()
     }
 
     private fun startMicCapture(session: LiveAssistantSession) {
@@ -692,9 +735,11 @@ class JarvisRuntime private constructor(context: Context) {
                 }
             },
             onAudioTelemetry = { telemetry: AudioTelemetry ->
-                if (telemetry.isSpeechActive) {
-                    // User spoke again: reset the 30-second countdown!
-                    cancelAutoHideTimer()
+                if (telemetry.isSpeechActive && !_uiState.value.isMuted) {
+                    // User is actively speaking: reset the 7s silence countdown & delay overlay auto-hide
+                    reset7SecondMicTimeout()
+                    cancelOverlayAutoHideTimer()
+                    captionHideJob?.cancel()
                 }
                 _uiState.update { current ->
                     current.copy(
@@ -717,8 +762,13 @@ class JarvisRuntime private constructor(context: Context) {
     private fun handleLiveEvent(session: LiveAssistantSession, event: LiveAssistantEvent) {
         when (event) {
             is LiveAssistantEvent.AudioOutput -> {
-                cancelAutoHideTimer()
-                audioOutputChannel?.trySend(event.pcmBytes)
+                cancelMicSilenceTimeout()
+                cancelOverlayAutoHideTimer()
+                captionHideJob?.cancel()
+                isAudioPlaybackBusy = true
+                if (audioOutputChannel?.trySend(event.pcmBytes)?.isSuccess == true) {
+                    pendingAudioChunks.incrementAndGet()
+                }
                 _uiState.update {
                     if (it.sessionState !is VoiceSessionState.Speaking &&
                         it.sessionState !is VoiceSessionState.ExecutingTool
@@ -731,6 +781,9 @@ class JarvisRuntime private constructor(context: Context) {
             is LiveAssistantEvent.Interrupted -> {
                 drainAudioOutputChannel()
                 audioEngine.clearPlaybackBuffer()
+                isAudioPlaybackBusy = false
+                turnCompletedWaitingPlayback = false
+                pendingAudioChunks.set(0)
                 finalizeStreamingTurns()
                 _uiState.update {
                     it.copy(
@@ -739,18 +792,28 @@ class JarvisRuntime private constructor(context: Context) {
                         outputBands = List(24) { 0f }
                     )
                 }
+                reset7SecondMicTimeout()
+                scheduleFloatingCaptionHide()
             }
 
             is LiveAssistantEvent.UserTranscriptDelta -> {
-                cancelAutoHideTimer()
+                val filtered = sanitizeHindiEnglishText(event.text)
+                if (filtered.isBlank() && event.text.any { !it.isWhitespace() }) {
+                    // Drop spurious foreign-script hallucination (e.g., Hangul/CJK)
+                    return
+                }
+                reset7SecondMicTimeout()
+                cancelOverlayAutoHideTimer()
+                captionHideJob?.cancel()
                 if (currentAssistantTurnBuffer.isNotEmpty()) {
                     finalizeAssistantTurn()
                 }
-                currentUserTurnBuffer.append(event.text)
+                currentUserTurnBuffer.append(filtered)
                 val userText = currentUserTurnBuffer.toString().trim()
                 _uiState.update { state ->
                     state.copy(
                         liveUserSubtitle = userText,
+                        floatingCaptionText = userText,
                         transcriptTurns = upsertStreamingTurn(
                             turns = state.transcriptTurns,
                             speaker = Speaker.USER,
@@ -761,15 +824,22 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.AssistantTranscriptDelta -> {
-                cancelAutoHideTimer()
+                val filtered = sanitizeHindiEnglishText(event.text)
+                if (filtered.isBlank() && event.text.any { !it.isWhitespace() }) {
+                    return
+                }
+                cancelMicSilenceTimeout()
+                cancelOverlayAutoHideTimer()
+                captionHideJob?.cancel()
                 if (currentUserTurnBuffer.isNotEmpty()) {
                     finalizeUserTurn()
                 }
-                currentAssistantTurnBuffer.append(event.text)
+                currentAssistantTurnBuffer.append(filtered)
                 val replyText = currentAssistantTurnBuffer.toString().trim()
                 _uiState.update { state ->
                     state.copy(
                         liveAssistantSubtitle = replyText,
+                        floatingCaptionText = replyText,
                         transcriptTurns = upsertStreamingTurn(
                             turns = state.transcriptTurns,
                             speaker = Speaker.ASSISTANT,
@@ -781,13 +851,20 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.AssistantTextDelta -> {
-                cancelAutoHideTimer()
+                val filtered = sanitizeHindiEnglishText(event.text)
+                if (filtered.isBlank() && event.text.any { !it.isWhitespace() }) {
+                    return
+                }
+                cancelMicSilenceTimeout()
+                cancelOverlayAutoHideTimer()
+                captionHideJob?.cancel()
                 if (currentAssistantTurnBuffer.isEmpty()) {
-                    currentAssistantTurnBuffer.append(event.text)
+                    currentAssistantTurnBuffer.append(filtered)
                     val replyText = currentAssistantTurnBuffer.toString().trim()
                     _uiState.update { state ->
                         state.copy(
                             liveAssistantSubtitle = replyText,
+                            floatingCaptionText = replyText,
                             transcriptTurns = upsertStreamingTurn(
                                 turns = state.transcriptTurns,
                                 speaker = Speaker.ASSISTANT,
@@ -799,7 +876,8 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.ToolCallRequested -> {
-                cancelAutoHideTimer()
+                cancelMicSilenceTimeout()
+                cancelOverlayAutoHideTimer()
                 finalizeStreamingTurns()
                 scope.launch {
                     executeToolCalls(session, event.calls)
@@ -812,60 +890,177 @@ class JarvisRuntime private constructor(context: Context) {
 
             is LiveAssistantEvent.TurnComplete -> {
                 finalizeStreamingTurns()
-                _uiState.update { state ->
-                    if (state.sessionState !is VoiceSessionState.Idle &&
-                        state.sessionState !is VoiceSessionState.Error
-                    ) {
-                        state.copy(sessionState = VoiceSessionState.Listening)
-                    } else state
-                }
-                if (_uiState.value.isFloatingOverlayVisible ||
-                    _uiState.value.isBackgroundSession ||
-                    !_uiState.value.isAppInForeground
-                ) {
-                    start30SecondAutoHideTimer()
+                val queuePending = isAudioPlaybackBusy || pendingAudioChunks.get() > 0
+                if (queuePending) {
+                    turnCompletedWaitingPlayback = true
+                } else {
+                    onAssistantTurnFinished()
                 }
             }
 
             is LiveAssistantEvent.SessionGoingAway -> {
-                _uiState.update {
-                    it.copy(
-                        sessionState = VoiceSessionState.Error(
-                            "Live session reached the 10-minute window. Tap Speak to reconnect."
-                        )
-                    )
-                }
+                Log.i(TAG, "Received Gemini GoAway signal; closing WebSocket cleanly immediately.")
+                closeSessionKeepOverlayForAutoHide()
             }
         }
     }
 
-    private fun start30SecondAutoHideTimer() {
-        autoHideCountdownJob?.cancel()
-        autoHideCountdownJob = scope.launch {
-            for (remaining in AUTO_HIDE_SECONDS downTo 1) {
-                _uiState.update { it.copy(autoHideCountdownSeconds = remaining) }
-                delay(1000L)
-                val current = _uiState.value
-                // If actively speaking or executing a tool, abort countdown (will restart on TurnComplete)
-                if (current.sessionState is VoiceSessionState.Speaking ||
-                    current.sessionState is VoiceSessionState.ExecutingTool ||
-                    current.sessionState is VoiceSessionState.Thinking
+    private fun onPlaybackQueueDrainedIfTurnComplete() {
+        if (!turnCompletedWaitingPlayback) return
+        turnCompletedWaitingPlayback = false
+        scope.launch {
+            // Brief tail grace for AudioTrack hardware stream buffer
+            delay(220L)
+            if (!isAudioPlaybackBusy) {
+                onAssistantTurnFinished()
+            }
+        }
+    }
+
+    private fun onAssistantTurnFinished() {
+        val current = _uiState.value
+        if (current.sessionState is VoiceSessionState.Idle || current.sessionState is VoiceSessionState.Error) {
+            return
+        }
+        _uiState.update { state ->
+            if (state.sessionState !is VoiceSessionState.Idle &&
+                state.sessionState !is VoiceSessionState.Error
+            ) {
+                state.copy(sessionState = VoiceSessionState.Listening)
+            } else state
+        }
+        // Strict 7-second active mic rule after Jarvis finishes replying
+        reset7SecondMicTimeout()
+        // 30-second floating overlay auto-hide countdown starts when conversation/reply ends
+        if (_uiState.value.isFloatingOverlayVisible) {
+            start30SecondOverlayAutoHideTimer()
+        }
+        scheduleFloatingCaptionHide()
+    }
+
+    private fun reset7SecondMicTimeout() {
+        micTimeoutJob?.cancel()
+        micTimeoutJob = scope.launch {
+            for (remaining in MIC_SILENCE_TIMEOUT_SECONDS downTo 1) {
+                val state = _uiState.value
+                if (state.sessionState is VoiceSessionState.Idle ||
+                    state.sessionState is VoiceSessionState.Error
                 ) {
+                    _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
+                    return@launch
+                }
+                if (state.sessionState is VoiceSessionState.Speaking ||
+                    state.sessionState is VoiceSessionState.ExecutingTool ||
+                    state.sessionState is VoiceSessionState.Thinking
+                ) {
+                    _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
+                    return@launch
+                }
+                _uiState.update { it.copy(micTimeoutRemainingSeconds = remaining) }
+                delay(1000L)
+            }
+            closeSessionKeepOverlayForAutoHide()
+        }
+    }
+
+    private fun cancelMicSilenceTimeout() {
+        micTimeoutJob?.cancel()
+        micTimeoutJob = null
+        if (_uiState.value.micTimeoutRemainingSeconds != null) {
+            _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
+        }
+    }
+
+    private fun closeSessionKeepOverlayForAutoHide() {
+        Log.i(TAG, "7-second silence timeout or GoAway: closing Gemini Live session & turning OFF mic.")
+        cancelMicSilenceTimeout()
+        cleanupLiveResources()
+        isAudioPlaybackBusy = false
+        turnCompletedWaitingPlayback = false
+        _uiState.update {
+            it.copy(
+                isBackgroundSession = false,
+                sessionState = VoiceSessionState.Idle,
+                micLevel = 0f,
+                inputBands = List(24) { 0f },
+                outputLevel = 0f,
+                outputBands = List(24) { 0f },
+                floatingCaptionText = ""
+            )
+        }
+        if (_uiState.value.isFloatingOverlayVisible && overlayAutoHideJob?.isActive != true) {
+            start30SecondOverlayAutoHideTimer()
+        }
+    }
+
+    private fun start30SecondOverlayAutoHideTimer() {
+        overlayAutoHideJob?.cancel()
+        overlayAutoHideJob = scope.launch {
+            for (remaining in OVERLAY_AUTO_HIDE_SECONDS downTo 1) {
+                if (!_uiState.value.isFloatingOverlayVisible) {
                     _uiState.update { it.copy(autoHideCountdownSeconds = null) }
                     return@launch
                 }
+                _uiState.update { it.copy(autoHideCountdownSeconds = remaining) }
+                delay(1000L)
             }
-            Log.i(TAG, "30-second inactivity countdown finished; closing active session & hiding overlay.")
-            endVoiceSession(closeConsole = false, hideOverlay = true)
+            Log.i(TAG, "30-second overlay auto-hide finished; removing floating avatar via WindowManager.")
+            hideFloatingOverlay()
         }
     }
 
-    private fun cancelAutoHideTimer() {
-        autoHideCountdownJob?.cancel()
-        autoHideCountdownJob = null
+    private fun cancelOverlayAutoHideTimer() {
+        overlayAutoHideJob?.cancel()
+        overlayAutoHideJob = null
         if (_uiState.value.autoHideCountdownSeconds != null) {
             _uiState.update { it.copy(autoHideCountdownSeconds = null) }
         }
+    }
+
+    private fun hideFloatingOverlay() {
+        overlayAutoHideJob = null
+        captionHideJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isFloatingOverlayVisible = false,
+                autoHideCountdownSeconds = null,
+                floatingCaptionText = ""
+            )
+        }
+    }
+
+    private fun scheduleFloatingCaptionHide() {
+        captionHideJob?.cancel()
+        captionHideJob = scope.launch {
+            delay(CAPTION_IDLE_HIDE_DELAY_MS)
+            val state = _uiState.value
+            if (state.sessionState !is VoiceSessionState.Speaking &&
+                state.sessionState !is VoiceSessionState.Thinking &&
+                state.sessionState !is VoiceSessionState.ExecutingTool
+            ) {
+                _uiState.update { it.copy(floatingCaptionText = "") }
+            }
+        }
+    }
+
+    /**
+     * Restricts captions & voice transcriptions to Hindi (Devanagari) and English/ASCII only
+     * so foreign scripts (e.g. Hangul/Korean, CJK, Cyrillic, Arabic) never appear.
+     */
+    private fun sanitizeHindiEnglishText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            val code = ch.code
+            val isAscii = code in 0x0020..0x007E || ch == '\n' || ch == '\t'
+            val isDevanagari = code in 0x0900..0x097F || code in 0xA8E0..0xA8FF
+            val isAllowedPunct = ch == '’' || ch == '‘' || ch == '“' || ch == '”' ||
+                ch == '—' || ch == '–' || ch == '…' || ch == '•' || ch == '₹' || ch == '°'
+            if (isAscii || isDevanagari || isAllowedPunct) {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private suspend fun executeToolCalls(
@@ -1022,7 +1217,9 @@ class JarvisRuntime private constructor(context: Context) {
             return
         }
 
-        cancelAutoHideTimer()
+        cancelMicSilenceTimeout()
+        cancelOverlayAutoHideTimer()
+        captionHideJob?.cancel()
         _uiState.update { cur ->
             val turn = TranscriptTurn(
                 id = UUID.randomUUID().toString(),
@@ -1032,6 +1229,7 @@ class JarvisRuntime private constructor(context: Context) {
             )
             cur.copy(
                 liveUserSubtitle = trimmed,
+                floatingCaptionText = trimmed,
                 transcriptTurns = cur.transcriptTurns + turn,
                 sessionState = VoiceSessionState.Thinking
             )
@@ -1058,19 +1256,27 @@ class JarvisRuntime private constructor(context: Context) {
     }
 
     fun endVoiceSession(closeConsole: Boolean = true, hideOverlay: Boolean = true) {
-        cancelAutoHideTimer()
+        cancelMicSilenceTimeout()
+        if (hideOverlay) {
+            cancelOverlayAutoHideTimer()
+        }
+        captionHideJob?.cancel()
         cleanupLiveResources()
+        isAudioPlaybackBusy = false
+        turnCompletedWaitingPlayback = false
         _uiState.update {
             it.copy(
                 isConsoleActive = if (closeConsole) false else it.isConsoleActive,
                 isBackgroundSession = false,
-                isFloatingOverlayVisible = if (hideOverlay) it.isFloatingOrbEnabled else it.isFloatingOverlayVisible,
-                autoHideCountdownSeconds = null,
+                isFloatingOverlayVisible = if (hideOverlay) false else it.isFloatingOverlayVisible,
+                autoHideCountdownSeconds = if (hideOverlay) null else it.autoHideCountdownSeconds,
+                micTimeoutRemainingSeconds = null,
                 sessionState = VoiceSessionState.Idle,
                 micLevel = 0f,
                 inputBands = List(24) { 0f },
                 outputLevel = 0f,
-                outputBands = List(24) { 0f }
+                outputBands = List(24) { 0f },
+                floatingCaptionText = ""
             )
         }
     }
@@ -1088,6 +1294,9 @@ class JarvisRuntime private constructor(context: Context) {
         outputDecayJob = null
         audioOutputChannel?.close()
         audioOutputChannel = null
+        pendingAudioChunks.set(0)
+        isAudioPlaybackBusy = false
+        turnCompletedWaitingPlayback = false
         audioEngine.stopAll()
         val sessionToClose = liveSession
         liveSession = null

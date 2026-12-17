@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.FlashlightOn
@@ -373,6 +374,7 @@ fun HomeScreen(
                             isVoiceActive = uiState.isVoiceSessionActive,
                             hindiCaptionEnabled = uiState.hindiCaptionEnabled,
                             autoHideRemaining = uiState.autoHideCountdownSeconds,
+                            micTimeoutRemaining = uiState.micTimeoutRemainingSeconds,
                             onToggleHindiCaption = onToggleHindiCaptions
                         )
                     }
@@ -488,6 +490,7 @@ fun HomeScreen(
                 uiState = uiState,
                 onSelectVoice = onSelectVoice,
                 onSelectAvatarStyle = onSelectAvatarStyle,
+                onToggleHindiCaptions = onToggleHindiCaptions,
                 onToggleWakeWord = ::toggleWakeWord,
                 onToggleFloatingAvatar = ::toggleFloatingAvatar,
                 onOpenAccessibility = {
@@ -845,8 +848,8 @@ private fun WakeWordAndAvatarStrip(
                     )
                     Text(
                         text = when {
-                            isFloatingOrbEnabled -> "Fixed 68dp overlay • tap to change 6 styles"
-                            hasOverlayPermission -> "Auto-shows 30s on wake • tap to pick 6 styles"
+                            isFloatingOrbEnabled -> "Auto-shows 30s on \"Jarvis\" • tap to change 6 styles"
+                            hasOverlayPermission -> "Appears on wake & hides after 30s • 6 styles"
                             else -> "Grant Display Over Other Apps • 6 cute styles"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -918,6 +921,7 @@ private fun SystemModulesSheetContent(
     uiState: JarvisUiState,
     onSelectVoice: (AssistantVoice) -> Unit,
     onSelectAvatarStyle: (AvatarStyle) -> Unit,
+    onToggleHindiCaptions: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onToggleFloatingAvatar: (Boolean) -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -937,6 +941,49 @@ private fun SystemModulesSheetContent(
             style = MaterialTheme.typography.titleMedium,
             color = HudCyan
         )
+
+        Surface(
+            color = HudPanelNavy,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                1.dp,
+                if (uiState.hindiCaptionEnabled) HudMintTeal.copy(alpha = 0.55f) else HudCyan.copy(alpha = 0.28f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ClosedCaption,
+                    contentDescription = null,
+                    tint = if (uiState.hindiCaptionEnabled) HudMintTeal else HudCyan
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Hindi Devanagari Captions (CC हिंदी)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (uiState.hindiCaptionEnabled) {
+                            "Active: live voice transcripts appear in शुद्ध हिंदी"
+                        } else {
+                            "Show live Devanagari voice text while speaking"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = uiState.hindiCaptionEnabled,
+                    onCheckedChange = { onToggleHindiCaptions() },
+                    modifier = Modifier.testTag("settings_hindi_caption_switch")
+                )
+            }
+        }
 
         Text(
             text = "AVATAR STYLE (FIXED 68DP FLOATING OVERLAY)",

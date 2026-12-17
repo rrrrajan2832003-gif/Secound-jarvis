@@ -490,9 +490,9 @@ class JarvisAiRepository {
 
     fun sendCaptionModeUpdate(session: LiveAssistantSession, enabled: Boolean) {
         val msg = if (enabled) {
-            "[System instruction update: Hindi Devanagari Caption Mode is now ON. From this moment onward, respond ONLY in pure Hindi Devanagari script (शुद्ध हिंदी देवनागरी लिपि, जैसे: 'जी सर, टॉर्च चालू कर दी गई है।'). Do not reply in Romanized Hinglish or English letters.]"
+            "[System instruction update: Hindi Devanagari Caption Mode is now ON. Supported languages are ONLY Hindi (hi-IN, Devanagari) and English (en-IN). From this moment onward, respond ONLY in pure Hindi Devanagari script (शुद्ध हिंदी देवनागरी लिपि). Never output Korean, Japanese, Chinese, Arabic, or any other foreign script.]"
         } else {
-            "[System instruction update: Hindi Devanagari Caption Mode is now OFF. You may reply naturally in English or Hinglish matching the user.]"
+            "[System instruction update: Hindi Devanagari Caption Mode is now OFF. Supported languages are ONLY Hindi (hi-IN) and Indian/Standard English (en-IN). Never output Korean, Japanese, Chinese, Arabic, or any other foreign script.]"
         }
         sendTextPrompt(session = session, text = msg, turnComplete = false)
     }
@@ -526,14 +526,16 @@ class JarvisAiRepository {
     ): String {
         val captionDirective = if (hindiCaptionsEnabled) {
             """
-            CRITICAL — HINDI DEVANAGARI CAPTION MODE IS ACTIVE:
+            CRITICAL — HINDI DEVANAGARI CAPTION MODE IS ACTIVE (hi-IN):
+            - Supported languages are STRICTLY Hindi (hi-IN, Devanagari script) and Indian English (en-IN) ONLY. NEVER interpret or output Korean, Japanese, Chinese, Cyrillic, Arabic, or any other foreign script.
             - You MUST speak and output ALL responses strictly in pure Hindi Devanagari script (शुद्ध हिंदी देवनागरी अक्षर, जैसे: 'जी सर, टॉर्च चालू कर दी गई है।', 'आपकी बैटरी 84 प्रतिशत है और चार्ज हो रही है।').
-            - NEVER use Romanized Hinglish or English script in your spoken replies or output transcription when Hindi Caption mode is ON.
+            - NEVER use Romanized Hinglish or foreign scripts in your output transcription when Hindi Caption mode is ON.
             """.trimIndent()
         } else {
             """
-            Bilingual Hindi & English (Hinglish) Fluency:
-            - Understand and speak naturally in English, Hindi (हिन्दी), and natural Hinglish (mixed Hindi + English), matching the user's language seamlessly.
+            Strict Bilingual Language Constraint (hi-IN / en-IN ONLY):
+            - Recognize and reply ONLY in Hindi (hi-IN) and Indian/Standard English (en-IN), or natural Hinglish.
+            - NEVER transcribe or reply in Korean, Japanese, Chinese, Cyrillic, Arabic, or any other foreign language or script.
             - Recognize voice commands in English, Hindi, or Hinglish (such as "Jarvis torch on karo", "YouTube kholo", "Mom ko call lagao", "Next song chalao", "Battery kitni hai") and invoke tools immediately.
             """.trimIndent()
         }

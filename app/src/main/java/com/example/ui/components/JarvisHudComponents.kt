@@ -354,6 +354,7 @@ fun HudLiveSubtitlesPanel(
     isVoiceActive: Boolean,
     hindiCaptionEnabled: Boolean,
     autoHideRemaining: Int?,
+    micTimeoutRemaining: Int? = null,
     onToggleHindiCaption: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -394,9 +395,15 @@ fun HudLiveSubtitlesPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    } else if (micTimeoutRemaining != null) {
+                        Text(
+                            text = "MIC AUTO-OFF ${micTimeoutRemaining}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HudCyan
+                        )
                     } else if (autoHideRemaining != null) {
                         Text(
-                            text = "AUTO-HIDE ${autoHideRemaining}s",
+                            text = "AVATAR AUTO-HIDE ${autoHideRemaining}s",
                             style = MaterialTheme.typography.labelSmall,
                             color = HudMintTeal
                         )
@@ -409,7 +416,7 @@ fun HudLiveSubtitlesPanel(
                     }
                 }
 
-                // Dedicated Hindi Devanagari Caption (CC / हिंदी) Toggle Button
+                // Dedicated Hindi Devanagari Caption (CC / हिंदी) Toggle Button in HUD
                 Surface(
                     color = if (hindiCaptionEnabled) HudCyan else HudPanelNavy,
                     shape = RoundedCornerShape(50.dp),
@@ -455,9 +462,9 @@ fun HudLiveSubtitlesPanel(
             val jarvisPrefix = if (hindiCaptionEnabled) "जार्विस:" else "J.A.R.V.I.S.:"
             val jarvisLine = when {
                 assistantSubtitle.isNotBlank() -> "$jarvisPrefix $assistantSubtitle"
-                isVoiceActive && hindiCaptionEnabled -> "जार्विस: जी सर, बोलिए। सुन रहा हूँ…"
-                isVoiceActive -> "J.A.R.V.I.S.: Listening in English & Hinglish…"
-                hindiCaptionEnabled -> "जार्विस: सिस्टम तैयार है। बोलने के लिए टैप करें या \"जार्विस\" कहें।"
+                isVoiceActive && hindiCaptionEnabled -> "जार्विस: सुन रहा हूँ…"
+                isVoiceActive -> "J.A.R.V.I.S.: Listening (7s window)…"
+                hindiCaptionEnabled -> "जार्विस: तैयार है। बोलने के लिए टैप करें या \"जार्विस\" कहें।"
                 else -> "J.A.R.V.I.S.: Silent standby armed. Tap Speak or say \"Jarvis\"."
             }
             Text(

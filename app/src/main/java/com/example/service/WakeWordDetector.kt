@@ -103,13 +103,20 @@ class WakeWordDetector(
     private fun launchAudioLoop() {
         if (listenJob?.isActive == true) return
         listenJob = scope.launch {
+            // Brief settle delay when resuming after LiveAudioEngine stops
+            delay(140L)
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(FRAME_BYTES * 8)
 
-            val record = createSilentAudioRecord(minBuf)
+            var record = createSilentAudioRecord(minBuf)
+            if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { record?.release() }
+                delay(280L)
+                record = createSilentAudioRecord(minBuf)
+            }
             if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { record?.release() }
                 onListeningStateChanged(false)
