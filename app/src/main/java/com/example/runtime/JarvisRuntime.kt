@@ -62,9 +62,13 @@ private const val TAG = "JarvisRuntime"
 private const val RUNTIME_PREFS = "jarvis_runtime_prefs"
 private const val KEY_AVATAR_STYLE = "avatar_style"
 private const val KEY_HINDI_CAPTION_ENABLED = "hindi_caption_enabled"
-private const val MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS = 30
-private const val OVERLAY_AUTO_HIDE_SECONDS = 30
+private const val MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS = 40
+private const val OVERLAY_AUTO_HIDE_SECONDS = 40
+private const val SILENT_RESPONSE_WATCHDOG_MS = 4500L
+private const val SILENT_RESPONSE_RETRY_MS = 5500L
 private const val CAPTION_IDLE_HIDE_DELAY_MS = 1800L
+private const val MAX_TASK_CONTINUATION_NUDGES = 8
+private val READ_ONLY_TOOLS = setOf("get_device_status", "update_task_status", "finish_long_task")
 
 data class JarvisUiState(
     val selectedVoice: AssistantVoice = AssistantVoice.CHARON,
@@ -155,6 +159,8 @@ class JarvisRuntime private constructor(context: Context) {
     private var overlayAutoHideJob: Job? = null
     private var captionHideJob: Job? = null
     private var outputDecayJob: Job? = null
+    private var continuationNudgeJob: Job? = null
+    private var silentResponseWatchdogJob: Job? = null
     private var micStreamChannel: Channel<ByteArray>? = null
 
     private val toolExecutionMutex = Mutex()
@@ -167,7 +173,28 @@ class JarvisRuntime private constructor(context: Context) {
     private var isReconnectingTaskSession = false
 
     @Volatile
+    private var isToolCallInFlight = false
+
+    @Volatile
+    private var taskContinuationNudgesSent = 0
+
+    @Volatile
     private var lastToolFinishedAtMs = 0L
+
+    @Volatile
+    private var lastActivityAtMs = 0L
+
+    @Volatile
+    private var hasPendingUserTurn = false
+
+    @Volatile
+    private var silentWatchdogAttempt = 0
+
+    @Volatile
+    private var lastUserUtterance = ""
+
+    @Volatile
+    private var wasSpeechActiveLastFrame = false
 
     @Volatile
     private var sessionHasMicPermission = false
@@ -457,7 +484,7 @@ class JarvisRuntime private constructor(context: Context) {
                 )
             }
             speakOffline(offlineMsg)
-            start30SecondOverlayAutoHideTimer()
+            start40SecondOverlayAutoHideTimer()
             return
         }
 
@@ -544,6 +571,11 @@ class JarvisRuntime private constructor(context: Context) {
         turnCompletedWaitingPlayback = false
         longTaskModeActive = false
         isReconnectingTaskSession = false
+        hasPendingUserTurn = false
+        silentWatchdogAttempt = 0
+        lastUserUtterance = ""
+        wasSpeechActiveLastFrame = false
+        lastActivityAtMs = SystemClock.uptimeMillis()
         taskProgressHistory.clear()
         sessionHasMicPermission = micGranted
         userManuallyMuted = !micGranted
@@ -628,6 +660,10 @@ class JarvisRuntime private constructor(context: Context) {
 
                 if (!initialPrompt.isNullOrBlank()) {
                     memoryStore.appendTurn("User", initialPrompt)
+                    lastUserUtterance = initialPrompt
+                    markConversationActivity()
+                    hasPendingUserTurn = true
+                    silentWatchdogAttempt = 0
                     _uiState.update { it.copy(sessionState = VoiceSessionState.Thinking) }
                     launch(Dispatchers.IO) {
                         runCatching {
@@ -636,6 +672,7 @@ class JarvisRuntime private constructor(context: Context) {
                             Log.e(TAG, "Failed to send initial prompt", e)
                         }
                     }
+                    scheduleSilentResponseWatchdog()
                 } else {
                     _uiState.update {
                         it.copy(
@@ -644,8 +681,9 @@ class JarvisRuntime private constructor(context: Context) {
                             floatingCaptionText = ""
                         )
                     }
-                    // Unified 30-second silence rule: close Gemini Live, mic & overlay together after 30s of silence
-                    reset30SecondSilenceTimeout()
+                    // Unified 40-second silence rule: close Gemini Live, mic & overlay together after 40s of silence
+                    markConversationActivity()
+                    reset40SecondSilenceTimeout()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -723,7 +761,7 @@ class JarvisRuntime private constructor(context: Context) {
                     )
                 }
                 speakOffline(spoken)
-                start30SecondOverlayAutoHideTimer()
+                start40SecondOverlayAutoHideTimer()
             } else {
                 val msg = if (_uiState.value.hindiCaptionEnabled) {
                     "जी सर, इस कमांड के लिए इंटरनेट और एपीआई कुंजी आवश्यक है।"
@@ -788,7 +826,8 @@ class JarvisRuntime private constructor(context: Context) {
         }
         audioEngine.isMuted = false
         attachLiveMicStream(session)
-        reset30SecondSilenceTimeout()
+        markConversationActivity()
+        reset40SecondSilenceTimeout()
     }
 
     private fun attachLiveMicStream(session: LiveAssistantSession) {
@@ -844,16 +883,29 @@ class JarvisRuntime private constructor(context: Context) {
                 outboundChannel.trySend(chunk)
             },
             onAudioTelemetry = { telemetry: AudioTelemetry ->
-                if (telemetry.isSpeechActive && !_uiState.value.isMuted && !_uiState.value.isMicPausedForTask) {
-                    // User is actively speaking: reset the 30s silence countdown once listening is active
-                    if (_uiState.value.sessionState is VoiceSessionState.Listening && !_uiState.value.isTaskRunning) {
-                        reset30SecondSilenceTimeout()
+                val state = _uiState.value
+                val micActive = !state.isMuted && !state.isMicPausedForTask
+                if (micActive && telemetry.bargeInDetected && state.sessionState is VoiceSessionState.Speaking) {
+                    handleLocalBargeIn()
+                } else if (micActive && telemetry.isSpeechActive) {
+                    markConversationActivity()
+                    // User is actively speaking: reset the 40s silence countdown once listening is active
+                    if (state.sessionState is VoiceSessionState.Listening && !state.isTaskRunning && !longTaskModeActive) {
+                        reset40SecondSilenceTimeout()
                     }
-                    if (!_uiState.value.isTaskRunning) {
+                    if (!state.isTaskRunning && !longTaskModeActive) {
                         cancelOverlayAutoHideTimer()
                     }
                     captionHideJob?.cancel()
+                } else if (micActive && wasSpeechActiveLastFrame && !telemetry.isSpeechActive) {
+                    // User finished a spoken phrase; start the 4.5s silent non-response watchdog
+                    if (state.sessionState is VoiceSessionState.Listening && !state.isTaskRunning && !longTaskModeActive) {
+                        hasPendingUserTurn = true
+                        silentWatchdogAttempt = 0
+                        scheduleSilentResponseWatchdog()
+                    }
                 }
+                wasSpeechActiveLastFrame = micActive && telemetry.isSpeechActive
                 _uiState.update { current ->
                     current.copy(
                         micLevel = telemetry.level,
@@ -875,18 +927,19 @@ class JarvisRuntime private constructor(context: Context) {
     private fun handleLiveEvent(session: LiveAssistantSession, event: LiveAssistantEvent) {
         when (event) {
             is LiveAssistantEvent.AudioOutput -> {
+                markConversationActivity()
+                clearSilentResponseWatchdog()
                 cancelMicSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
                 isAudioPlaybackBusy = true
-                // Pause outbound mic frames while Jarvis is speaking to prevent self-echo loop
+                // Keep full-duplex mic active with hardware AEC / raised barge-in threshold
                 audioEngine.setSpeakingOutput(true)
                 audioEngine.enqueuePlaybackPcm(
                     pcmData = event.pcmBytes,
                     onDrainStateChanged = { busy ->
                         isAudioPlaybackBusy = busy
                         if (!busy) {
-                            // Resume mic 250ms after AudioTrack finishes draining to block echo tail
                             audioEngine.setSpeakingOutput(false)
                             scope.launch(Dispatchers.Main.immediate) {
                                 onPlaybackQueueDrainedIfTurnComplete()
@@ -918,6 +971,7 @@ class JarvisRuntime private constructor(context: Context) {
                 isAudioPlaybackBusy = false
                 turnCompletedWaitingPlayback = false
                 finalizeStreamingTurns()
+                markConversationActivity()
                 _uiState.update {
                     it.copy(
                         sessionState = VoiceSessionState.Listening,
@@ -925,7 +979,7 @@ class JarvisRuntime private constructor(context: Context) {
                         outputBands = List(24) { 0f }
                     )
                 }
-                reset30SecondSilenceTimeout()
+                reset40SecondSilenceTimeout()
                 scheduleFloatingCaptionHide()
             }
 
@@ -935,7 +989,8 @@ class JarvisRuntime private constructor(context: Context) {
                     // Drop spurious foreign-script hallucination (e.g., Hangul/CJK)
                     return
                 }
-                reset30SecondSilenceTimeout()
+                markConversationActivity()
+                reset40SecondSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
                 if (currentAssistantTurnBuffer.isNotEmpty()) {
@@ -943,6 +998,12 @@ class JarvisRuntime private constructor(context: Context) {
                 }
                 currentUserTurnBuffer.append(filtered)
                 val userText = currentUserTurnBuffer.toString().trim()
+                if (userText.isNotBlank()) {
+                    lastUserUtterance = userText
+                }
+                hasPendingUserTurn = true
+                silentWatchdogAttempt = 0
+                scheduleSilentResponseWatchdog()
                 _uiState.update { state ->
                     state.copy(
                         liveUserSubtitle = userText,
@@ -961,6 +1022,8 @@ class JarvisRuntime private constructor(context: Context) {
                 if (filtered.isBlank() && event.text.any { !it.isWhitespace() }) {
                     return
                 }
+                markConversationActivity()
+                clearSilentResponseWatchdog()
                 cancelMicSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
@@ -988,6 +1051,8 @@ class JarvisRuntime private constructor(context: Context) {
                 if (filtered.isBlank() && event.text.any { !it.isWhitespace() }) {
                     return
                 }
+                markConversationActivity()
+                clearSilentResponseWatchdog()
                 cancelMicSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 captionHideJob?.cancel()
@@ -1009,6 +1074,8 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.ToolCallRequested -> {
+                markConversationActivity()
+                clearSilentResponseWatchdog()
                 cancelMicSilenceTimeout()
                 cancelOverlayAutoHideTimer()
                 finalizeStreamingTurns()
@@ -1022,6 +1089,8 @@ class JarvisRuntime private constructor(context: Context) {
             }
 
             is LiveAssistantEvent.TurnComplete -> {
+                clearSilentResponseWatchdog()
+                markConversationActivity()
                 finalizeStreamingTurns()
                 if (isAudioPlaybackBusy) {
                     turnCompletedWaitingPlayback = true
@@ -1071,6 +1140,7 @@ class JarvisRuntime private constructor(context: Context) {
                     state.copy(sessionState = VoiceSessionState.Listening)
                 } else state
             }
+            scheduleLongTaskContinuationWatchdog()
             return
         }
 
@@ -1086,19 +1156,170 @@ class JarvisRuntime private constructor(context: Context) {
             } else state
         }
         resumeMicAfterTaskStep()
-        // Unified 30-second silence rule: keep mic & floating avatar active for 30s of silence, then close both together
-        reset30SecondSilenceTimeout()
+        markConversationActivity()
+        // Unified 40-second silence rule: keep mic & floating avatar active for 40s of silence, then close both together
+        reset40SecondSilenceTimeout()
         scheduleFloatingCaptionHide()
     }
 
-    private fun reset30SecondSilenceTimeout() {
+    private fun markConversationActivity() {
+        lastActivityAtMs = SystemClock.uptimeMillis()
+    }
+
+    private fun handleLocalBargeIn() {
+        Log.i(TAG, "Full-duplex barge-in detected; interrupting Jarvis playback immediately.")
+        audioEngine.clearPlaybackBuffer()
+        audioEngine.setSpeakingOutput(false)
+        isAudioPlaybackBusy = false
+        turnCompletedWaitingPlayback = false
+        finalizeStreamingTurns()
+        markConversationActivity()
+        hasPendingUserTurn = true
+        silentWatchdogAttempt = 0
+        _uiState.update {
+            it.copy(
+                sessionState = VoiceSessionState.Listening,
+                outputLevel = 0f,
+                outputBands = List(24) { 0f }
+            )
+        }
+        reset40SecondSilenceTimeout()
+        scheduleSilentResponseWatchdog()
+        scheduleFloatingCaptionHide()
+    }
+
+    private fun scheduleSilentResponseWatchdog(delayMs: Long = SILENT_RESPONSE_WATCHDOG_MS) {
+        if (!hasPendingUserTurn || isToolCallInFlight || isReconnectingTaskSession || longTaskModeActive) {
+            return
+        }
+        silentResponseWatchdogJob?.cancel()
+        silentResponseWatchdogJob = scope.launch {
+            delay(delayMs)
+            val state = _uiState.value
+            if (!hasPendingUserTurn || isToolCallInFlight || isReconnectingTaskSession || longTaskModeActive ||
+                isAudioPlaybackBusy ||
+                state.sessionState is VoiceSessionState.Speaking ||
+                state.sessionState is VoiceSessionState.ExecutingTool ||
+                state.sessionState is VoiceSessionState.Idle ||
+                state.sessionState is VoiceSessionState.Error
+            ) {
+                return@launch
+            }
+            val session = liveSession ?: return@launch
+            if (silentWatchdogAttempt == 0) {
+                silentWatchdogAttempt = 1
+                Log.i(TAG, "Silent non-response watchdog triggered (attempt 1); sending nudge.")
+                _uiState.update { cur ->
+                    if (cur.sessionState !is VoiceSessionState.Idle &&
+                        cur.sessionState !is VoiceSessionState.Error
+                    ) {
+                        cur.copy(sessionState = VoiceSessionState.Thinking)
+                    } else cur
+                }
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        repository.sendTextPrompt(
+                            session = session,
+                            text = "[System: User just spoke. Respond immediately or call the appropriate tool.]",
+                            turnComplete = true
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Silent watchdog nudge failed", err)
+                    }
+                }
+                scheduleSilentResponseWatchdog(SILENT_RESPONSE_RETRY_MS)
+            } else {
+                Log.w(TAG, "Silent non-response watchdog triggered (attempt 2); silently reconnecting WebSocket.")
+                val utteranceToReplay = lastUserUtterance.trim()
+                clearSilentResponseWatchdog()
+                silentlyReconnectAfterSilence(utteranceToReplay)
+            }
+        }
+    }
+
+    private fun clearSilentResponseWatchdog() {
+        silentResponseWatchdogJob?.cancel()
+        silentResponseWatchdogJob = null
+        hasPendingUserTurn = false
+        silentWatchdogAttempt = 0
+    }
+
+    private fun silentlyReconnectAfterSilence(utteranceToReplay: String) {
+        if (isReconnectingTaskSession) return
+        val currentState = _uiState.value
+        if (currentState.sessionState is VoiceSessionState.Idle ||
+            currentState.sessionState is VoiceSessionState.Error
+        ) return
+        isReconnectingTaskSession = true
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            try {
+                val apiKey = apiKeyManager.getActiveKey()
+                if (apiKey.isBlank()) return@launch
+
+                receiveJob?.cancel()
+                receiveJob = null
+                micSendJob?.cancel()
+                micSendJob = null
+                micStreamChannel?.close()
+                micStreamChannel = null
+                val oldSession = liveSession
+                liveSession = null
+                if (oldSession != null) {
+                    runCatching { oldSession.close() }
+                }
+
+                val state = _uiState.value
+                val newSession = runCatching {
+                    repository.connectLiveSession(
+                        apiKey = apiKey,
+                        voice = state.selectedVoice,
+                        hindiCaptionsEnabled = state.hindiCaptionEnabled,
+                        savedMemories = memoryStore.getAllMemories(),
+                        recentTurns = memoryStore.getRecentTurns(10)
+                    )
+                }.onFailure { err ->
+                    Log.w(TAG, "Silent reconnect after non-response failed", err)
+                }.getOrNull() ?: return@launch
+
+                liveSession = newSession
+                receiveJob = launchReceiveJob(newSession)
+                if (!_uiState.value.isMicPausedForTask && sessionHasMicPermission && !userManuallyMuted) {
+                    attachLiveMicStream(newSession)
+                }
+                if (utteranceToReplay.isNotBlank()) {
+                    markConversationActivity()
+                    _uiState.update { it.copy(sessionState = VoiceSessionState.Thinking) }
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            repository.sendTextPrompt(newSession, utteranceToReplay, turnComplete = true)
+                        }
+                    }
+                } else {
+                    _uiState.update { it.copy(sessionState = VoiceSessionState.Listening) }
+                    markConversationActivity()
+                    reset40SecondSilenceTimeout()
+                }
+                Log.i(TAG, "Silently reconnected Gemini Live after non-response.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Silent reconnect after non-response threw error", e)
+            } finally {
+                isReconnectingTaskSession = false
+            }
+        }
+    }
+
+    private fun reset40SecondSilenceTimeout() {
         if (_uiState.value.isTaskRunning || longTaskModeActive) {
             cancelMicSilenceTimeout()
             return
         }
         micTimeoutJob?.cancel()
         micTimeoutJob = scope.launch {
-            for (remaining in MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS downTo 1) {
+            var remaining = MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS
+            while (remaining > 0) {
                 val state = _uiState.value
                 if (state.isTaskRunning || longTaskModeActive) {
                     _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
@@ -1117,8 +1338,12 @@ class JarvisRuntime private constructor(context: Context) {
                     _uiState.update { it.copy(micTimeoutRemainingSeconds = null) }
                     return@launch
                 }
+                if (lastActivityAtMs > 0L && (SystemClock.uptimeMillis() - lastActivityAtMs) < 2000L) {
+                    remaining = MIC_AND_OVERLAY_SILENCE_TIMEOUT_SECONDS
+                }
                 _uiState.update { it.copy(micTimeoutRemainingSeconds = remaining) }
                 delay(1000L)
+                remaining--
             }
             closeSessionAndHideOverlay()
         }
@@ -1137,11 +1362,11 @@ class JarvisRuntime private constructor(context: Context) {
             Log.i(TAG, "Ignoring idle timeout because a long-running task is active.")
             return
         }
-        Log.i(TAG, "30-second silence timeout or GoAway: closing Gemini Live session, mic & floating avatar simultaneously.")
+        Log.i(TAG, "40-second silence timeout or GoAway: closing Gemini Live session, mic & floating avatar simultaneously.")
         endVoiceSession(closeConsole = false, hideOverlay = true)
     }
 
-    private fun start30SecondOverlayAutoHideTimer() {
+    private fun start40SecondOverlayAutoHideTimer() {
         if (_uiState.value.isTaskRunning || longTaskModeActive) {
             cancelOverlayAutoHideTimer()
             return
@@ -1160,7 +1385,7 @@ class JarvisRuntime private constructor(context: Context) {
                 _uiState.update { it.copy(autoHideCountdownSeconds = remaining) }
                 delay(1000L)
             }
-            Log.i(TAG, "30-second overlay auto-hide finished; removing floating avatar via WindowManager.")
+            Log.i(TAG, "40-second overlay auto-hide finished; removing floating avatar via WindowManager.")
             hideFloatingOverlay()
         }
     }
@@ -1180,6 +1405,9 @@ class JarvisRuntime private constructor(context: Context) {
         Log.i(TAG, "Single-tap avatar cancel: stopping active task immediately.")
         longTaskModeActive = false
         isReconnectingTaskSession = false
+        taskContinuationNudgesSent = 0
+        continuationNudgeJob?.cancel()
+        continuationNudgeJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         activeToolJob?.cancel()
@@ -1209,13 +1437,15 @@ class JarvisRuntime private constructor(context: Context) {
 
         speakOffline("Task stopped")
 
+        clearSilentResponseWatchdog()
         if (currentSession != null) {
             resumeMicAfterTaskStep()
-            reset30SecondSilenceTimeout()
+            markConversationActivity()
+            reset40SecondSilenceTimeout()
         } else {
             cancelMicSilenceTimeout()
             if (_uiState.value.isFloatingOverlayVisible) {
-                start30SecondOverlayAutoHideTimer()
+                start40SecondOverlayAutoHideTimer()
             }
         }
     }
@@ -1360,6 +1590,43 @@ class JarvisRuntime private constructor(context: Context) {
         }
     }
 
+    private fun scheduleLongTaskContinuationWatchdog() {
+        if (!longTaskModeActive || isToolCallInFlight || activeToolJob?.isActive == true || isReconnectingTaskSession) {
+            return
+        }
+        if (taskContinuationNudgesSent >= MAX_TASK_CONTINUATION_NUDGES) {
+            Log.w(TAG, "Reached max continuation nudges ($MAX_TASK_CONTINUATION_NUDGES); waiting for user input.")
+            return
+        }
+        continuationNudgeJob?.cancel()
+        continuationNudgeJob = scope.launch {
+            delay(350L)
+            if (!longTaskModeActive || isToolCallInFlight || activeToolJob?.isActive == true || isReconnectingTaskSession) {
+                return@launch
+            }
+            val session = liveSession ?: return@launch
+            if (taskContinuationNudgesSent >= MAX_TASK_CONTINUATION_NUDGES) return@launch
+            taskContinuationNudgesSent++
+            val taskLabel = _uiState.value.activeTaskDescription?.ifBlank { "Active task" } ?: "Active task"
+            val nudge = "[System: Long task '$taskLabel' is still active. Inspect current_screen_elements, perform the next required step, or call wait_seconds if still generating/loading. Call finish_long_task only when completely done.]"
+            Log.i(TAG, "Continuation watchdog nudge #$taskContinuationNudgesSent/$MAX_TASK_CONTINUATION_NUDGES for '$taskLabel'")
+            _uiState.update { state ->
+                if (state.sessionState !is VoiceSessionState.Idle &&
+                    state.sessionState !is VoiceSessionState.Error
+                ) {
+                    state.copy(sessionState = VoiceSessionState.Thinking)
+                } else state
+            }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    repository.sendTextPrompt(session, nudge, turnComplete = true)
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to send continuation watchdog nudge", err)
+                }
+            }
+        }
+    }
+
     private suspend fun executeToolCalls(
         originalSession: LiveAssistantSession,
         calls: List<GeminiToolCall>
@@ -1367,30 +1634,48 @@ class JarvisRuntime private constructor(context: Context) {
         toolExecutionMutex.withLock {
             currentCoroutineContext().ensureActive()
 
+            isToolCallInFlight = true
+            continuationNudgeJob?.cancel()
+            continuationNudgeJob = null
             cancelMicSilenceTimeout()
             cancelOverlayAutoHideTimer()
             pauseMicForSilentTaskStep()
 
-            val startsLongTask = calls.firstOrNull { it.name == "begin_long_task" }
-            if (startsLongTask != null) {
-                val desc = startsLongTask.args.optString("task_description").ifBlank { "Long-running task" }
-                longTaskModeActive = true
-                taskProgressHistory.clear()
-                _uiState.update {
-                    it.copy(
-                        isTaskRunning = true,
-                        activeTaskDescription = desc,
-                        liveTaskStatusPill = it.liveTaskStatusPill.ifBlank { "टास्क शुरू कर रहा हूँ..." }
-                    )
-                }
-            } else {
-                _uiState.update { it.copy(isTaskRunning = true) }
-            }
-
-            val responses = mutableListOf<GeminiToolResponse>()
-            val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-
             try {
+                markConversationActivity()
+                val startsLongTask = calls.firstOrNull { it.name == "begin_long_task" }
+                val hasActionTool = calls.any { it.name !in READ_ONLY_TOOLS }
+                if (startsLongTask != null) {
+                    val desc = startsLongTask.args.optString("task_description").ifBlank { "Long-running task" }
+                    longTaskModeActive = true
+                    taskContinuationNudgesSent = 0
+                    taskProgressHistory.clear()
+                    _uiState.update {
+                        it.copy(
+                            isTaskRunning = true,
+                            activeTaskDescription = desc,
+                            liveTaskStatusPill = it.liveTaskStatusPill.ifBlank { "टास्क शुरू कर रहा हूँ..." }
+                        )
+                    }
+                } else if (hasActionTool) {
+                    val firstAction = calls.first { it.name !in READ_ONLY_TOOLS }
+                    if (!longTaskModeActive) {
+                        taskContinuationNudgesSent = 0
+                    }
+                    longTaskModeActive = true
+                    _uiState.update {
+                        it.copy(
+                            isTaskRunning = true,
+                            activeTaskDescription = it.activeTaskDescription?.takeIf { d -> d.isNotBlank() }
+                                ?: friendlyToolLabel(firstAction.name),
+                            liveTaskStatusPill = it.liveTaskStatusPill.ifBlank { "टास्क चल रहा है..." }
+                        )
+                    }
+                }
+
+                val responses = mutableListOf<GeminiToolResponse>()
+                val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
                 for ((index, call) in calls.withIndex()) {
                     currentCoroutineContext().ensureActive()
 
@@ -1420,6 +1705,7 @@ class JarvisRuntime private constructor(context: Context) {
                         }
                     } else if (call.name == "finish_long_task") {
                         longTaskModeActive = false
+                        taskContinuationNudgesSent = 0
                         _uiState.update { it.copy(liveTaskStatusPill = "") }
                     }
 
@@ -1430,7 +1716,26 @@ class JarvisRuntime private constructor(context: Context) {
                         )
                     }
 
-                    val result = toolExecutor.execute(call.name, call.args)
+                    val isRetryableUiAction = call.name == "tap_element" ||
+                        call.name == "tap_coordinates" ||
+                        call.name == "tap_screen" ||
+                        call.name == "type_text"
+
+                    val result = if (isRetryableUiAction) {
+                        val firstAttempt = toolExecutor.execute(call.name, call.args, settleAndObserve = false)
+                        val finalAttempt = if (!firstAttempt.success) {
+                            Log.i(TAG, "UI action '${call.name}' failed (${firstAttempt.summary}); waiting 1200ms, re-inspecting, and retrying once.")
+                            delay(1200L)
+                            JarvisAccessibilityService.instance?.getDetailedScreenElements(maxItems = 65)
+                            toolExecutor.execute(call.name, call.args, settleAndObserve = false)
+                        } else {
+                            firstAttempt
+                        }
+                        toolExecutor.settleAndAttachScreenObservation(call.name, finalAttempt)
+                    } else {
+                        toolExecutor.execute(call.name, call.args, settleAndObserve = true)
+                    }
+
                     lastToolFinishedAtMs = SystemClock.uptimeMillis()
                     taskProgressHistory.add("${call.name}: ${result.summary}")
                     if (taskProgressHistory.size > 30) {
@@ -1462,56 +1767,56 @@ class JarvisRuntime private constructor(context: Context) {
                         )
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            }
 
-            currentCoroutineContext().ensureActive()
-            refreshCapabilities()
+                currentCoroutineContext().ensureActive()
+                refreshCapabilities()
 
-            // Wait briefly if WebSocket is mid-silent-rotation
-            var waitCount = 0
-            while (isReconnectingTaskSession && waitCount < 75) {
-                delay(200L)
-                waitCount++
-            }
+                // Wait briefly if WebSocket is mid-silent-rotation
+                var waitCount = 0
+                while (isReconnectingTaskSession && waitCount < 75) {
+                    delay(200L)
+                    waitCount++
+                }
 
-            val targetSession = liveSession
-            if (targetSession != null) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        if (targetSession === originalSession) {
-                            repository.sendToolResponses(targetSession, responses)
-                        } else {
-                            val summaryText = responses.joinToString("; ") {
-                                "${it.name}: ${it.response.optString("message")}"
+                val targetSession = liveSession
+                if (targetSession != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (targetSession === originalSession) {
+                                repository.sendToolResponses(targetSession, responses)
+                            } else {
+                                val summaryText = responses.joinToString("; ") {
+                                    "${it.name}: ${it.response.optString("message")}"
+                                }
+                                repository.sendTextPrompt(
+                                    session = targetSession,
+                                    text = "[Resumed task '${_uiState.value.activeTaskDescription ?: "task"}'. Completed step(s): $summaryText. Continue or confirm completion.]",
+                                    turnComplete = true
+                                )
                             }
-                            repository.sendTextPrompt(
-                                session = targetSession,
-                                text = "[Resumed task '${_uiState.value.activeTaskDescription ?: "task"}'. Completed step(s): $summaryText. Continue or confirm completion.]",
-                                turnComplete = true
-                            )
+                        }.onFailure { e ->
+                            Log.e(TAG, "Failed to send tool responses", e)
                         }
-                    }.onFailure { e ->
-                        Log.e(TAG, "Failed to send tool responses", e)
                     }
                 }
-            }
 
-            val finishedLongTask = calls.any { it.name == "finish_long_task" }
-            _uiState.update { state ->
-                val keepRunning = longTaskModeActive && !finishedLongTask
-                val nextSessionState = if (state.sessionState is VoiceSessionState.ExecutingTool) {
-                    VoiceSessionState.Thinking
-                } else {
-                    state.sessionState
+                val finishedLongTask = calls.any { it.name == "finish_long_task" }
+                _uiState.update { state ->
+                    val keepRunning = longTaskModeActive && !finishedLongTask
+                    val nextSessionState = if (state.sessionState is VoiceSessionState.ExecutingTool) {
+                        VoiceSessionState.Thinking
+                    } else {
+                        state.sessionState
+                    }
+                    state.copy(
+                        isTaskRunning = keepRunning,
+                        activeTaskDescription = if (keepRunning) state.activeTaskDescription else null,
+                        liveTaskStatusPill = if (keepRunning) state.liveTaskStatusPill else "",
+                        sessionState = nextSessionState
+                    )
                 }
-                state.copy(
-                    isTaskRunning = keepRunning,
-                    activeTaskDescription = if (keepRunning) state.activeTaskDescription else null,
-                    liveTaskStatusPill = if (keepRunning) state.liveTaskStatusPill else "",
-                    sessionState = nextSessionState
-                )
+            } finally {
+                isToolCallInFlight = false
             }
         }
     }
@@ -1526,6 +1831,8 @@ class JarvisRuntime private constructor(context: Context) {
         "get_device_status" -> "System Status"
         "search_web" -> "Web Search"
         "get_screen_elements", "read_screen_elements" -> "Inspect Screen"
+        "get_full_screen_text" -> "Read Full Text"
+        "copy_to_clipboard" -> "Copy Clipboard"
         "tap_element", "tap_screen" -> "Tap Element"
         "tap_coordinates" -> "Tap Coordinates"
         "type_text" -> "Type Text"
@@ -1631,6 +1938,10 @@ class JarvisRuntime private constructor(context: Context) {
         }
 
         memoryStore.appendTurn("User", trimmed)
+        lastUserUtterance = trimmed
+        markConversationActivity()
+        hasPendingUserTurn = true
+        silentWatchdogAttempt = 0
         cancelMicSilenceTimeout()
         cancelOverlayAutoHideTimer()
         captionHideJob?.cancel()
@@ -1648,6 +1959,7 @@ class JarvisRuntime private constructor(context: Context) {
                 sessionState = VoiceSessionState.Thinking
             )
         }
+        scheduleSilentResponseWatchdog()
 
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -1702,6 +2014,16 @@ class JarvisRuntime private constructor(context: Context) {
     private fun cleanupLiveResources() {
         longTaskModeActive = false
         isReconnectingTaskSession = false
+        isToolCallInFlight = false
+        taskContinuationNudgesSent = 0
+        hasPendingUserTurn = false
+        silentWatchdogAttempt = 0
+        lastUserUtterance = ""
+        wasSpeechActiveLastFrame = false
+        silentResponseWatchdogJob?.cancel()
+        silentResponseWatchdogJob = null
+        continuationNudgeJob?.cancel()
+        continuationNudgeJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         activeToolJob?.cancel()

@@ -28,13 +28,16 @@ private const val TAG = "LiveAudioEngine"
 private const val INPUT_SAMPLE_RATE = 16000
 private const val OUTPUT_SAMPLE_RATE = 24000
 private const val READ_CHUNK_BYTES = 640 // 20ms at 16kHz, 16-bit PCM, mono
-private const val VOICE_RMS_THRESHOLD = 0.038f
+private const val VOICE_RMS_THRESHOLD = 0.032f
+private const val BARGE_IN_THRESHOLD_WITH_AEC = 0.052f
+private const val BARGE_IN_THRESHOLD_NO_AEC = 0.145f
 private const val SPECTRUM_BANDS = 24
 
 data class AudioTelemetry(
     val level: Float = 0f,
     val bands: List<Float> = List(SPECTRUM_BANDS) { 0f },
-    val isSpeechActive: Boolean = false
+    val isSpeechActive: Boolean = false,
+    val bargeInDetected: Boolean = false
 )
 
 class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
@@ -67,17 +70,15 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
     private var isSpeakingOutput: Boolean = false
 
     @Volatile
-    private var suppressCaptureUntilMs: Long = 0L
+    var isHardwareAecActive: Boolean = false
+        private set
+
+    private var consecutiveBargeInFrames = 0
 
     fun setSpeakingOutput(speaking: Boolean) {
-        if (speaking) {
-            isSpeakingOutput = true
-        } else {
-            val wasSpeaking = isSpeakingOutput
-            isSpeakingOutput = false
-            if (wasSpeaking || suppressCaptureUntilMs == 0L) {
-                suppressCaptureUntilMs = SystemClock.uptimeMillis() + 250L
-            }
+        isSpeakingOutput = speaking
+        if (!speaking) {
+            consecutiveBargeInFrames = 0
         }
     }
 
@@ -264,8 +265,8 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
                         val evenCount = readCount and 1.inv()
                         if (evenCount <= 0) continue
 
-                        val echoGated = isSpeakingOutput || SystemClock.uptimeMillis() < suppressCaptureUntilMs
-                        if (isMuted || echoGated) {
+                        if (isMuted) {
+                            consecutiveBargeInFrames = 0
                             onAudioTelemetry(AudioTelemetry())
                             continue
                         }
@@ -275,9 +276,44 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
                         } else {
                             buffer.copyOf(evenCount)
                         }
-                        val telemetry = computeTelemetry(chunk, threshold = VOICE_RMS_THRESHOLD)
+
+                        val rawTelemetry = computeTelemetry(chunk, threshold = VOICE_RMS_THRESHOLD)
+                        val speakingNow = isSpeakingOutput
+                        val bargeInTriggered = if (speakingNow) {
+                            val threshold = if (isHardwareAecActive) {
+                                BARGE_IN_THRESHOLD_WITH_AEC
+                            } else {
+                                BARGE_IN_THRESHOLD_NO_AEC
+                            }
+                            if (rawTelemetry.level >= threshold) {
+                                consecutiveBargeInFrames++
+                            } else {
+                                consecutiveBargeInFrames = 0
+                            }
+                            val requiredFrames = if (isHardwareAecActive) 2 else 3
+                            consecutiveBargeInFrames >= requiredFrames
+                        } else {
+                            consecutiveBargeInFrames = 0
+                            false
+                        }
+
+                        val telemetry = if (bargeInTriggered) {
+                            consecutiveBargeInFrames = 0
+                            rawTelemetry.copy(isSpeechActive = true, bargeInDetected = true)
+                        } else if (speakingNow && !isHardwareAecActive) {
+                            // Without hardware AEC, avoid self-echo resetting speech state unless barge-in passes threshold
+                            rawTelemetry.copy(isSpeechActive = false, bargeInDetected = false)
+                        } else {
+                            rawTelemetry
+                        }
+
                         onAudioTelemetry(telemetry)
-                        onAudioChunk(chunk)
+
+                        // Full-duplex streaming: always forward mic when hardware AEC is active;
+                        // when AEC is unavailable and speaker is playing, only forward once user barges in.
+                        if (!speakingNow || isHardwareAecActive || bargeInTriggered) {
+                            onAudioChunk(chunk)
+                        }
                     } else if (readCount < 0) {
                         Log.w(TAG, "AudioRecord read returned error $readCount")
                         break
@@ -294,8 +330,8 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(bufferSize: Int): AudioRecord? {
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC
         )
         for (source in sources) {
@@ -323,14 +359,16 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
     }
 
     private fun attachAudioEffects(sessionId: Int) {
+        isHardwareAecActive = false
         runCatching {
             if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
                     enabled = true
-                    Log.i(TAG, "AcousticEchoCanceler enabled=${enabled}")
+                    isHardwareAecActive = enabled
+                    Log.i(TAG, "AcousticEchoCanceler enabled=$enabled")
                 }
             } else {
-                Log.w(TAG, "AcousticEchoCanceler not available on this device")
+                Log.w(TAG, "AcousticEchoCanceler not available on this device; using barge-in threshold fallback")
             }
         }
         runCatching {
@@ -419,7 +457,8 @@ class LiveAudioEngine(@Suppress("UNUSED_PARAMETER") context: Context? = null) {
         latestDrainCallback = null
         latestTelemetryCallback = null
         isSpeakingOutput = false
-        suppressCaptureUntilMs = 0L
+        isHardwareAecActive = false
+        consecutiveBargeInFrames = 0
         synchronized(playbackLock) {
             runCatching {
                 audioTrack?.let {

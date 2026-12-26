@@ -462,7 +462,7 @@ fun HudLiveSubtitlesPanel(
             val jarvisLine = when {
                 assistantSubtitle.isNotBlank() -> "$jarvisPrefix $assistantSubtitle"
                 isVoiceActive && hindiCaptionEnabled -> "जार्विस: सुन रहा हूँ…"
-                isVoiceActive -> "J.A.R.V.I.S.: Listening (30s window)…"
+                isVoiceActive -> "J.A.R.V.I.S.: Listening (40s window)…"
                 hindiCaptionEnabled -> "जार्विस: तैयार है। बोलने के लिए टैप करें या \"Hey Google, Open Jarvis\" कहें।"
                 else -> "J.A.R.V.I.S.: Mic OFF in standby. Tap Speak or say \"Hey Google, Open Jarvis\"."
             }

@@ -1450,32 +1450,39 @@ private fun SavedMemoriesDialog(
         title = { Text("Saved Memories") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     OutlinedTextField(
                         value = newFactDraft,
                         onValueChange = { newFactDraft = it },
-                        placeholder = { Text("Add a fact or preference…") },
-                        singleLine = true,
+                        placeholder = { Text("Add a fact, rule, or preference…") },
+                        singleLine = false,
+                        minLines = 4,
+                        maxLines = 8,
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("memory_input")
                     )
-                    Button(
-                        onClick = {
-                            if (newFactDraft.isNotBlank()) {
-                                onSaveMemory(newFactDraft)
-                                newFactDraft = ""
-                            }
-                        },
-                        enabled = newFactDraft.isNotBlank(),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("add_memory_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        Text("Save")
+                        Button(
+                            onClick = {
+                                if (newFactDraft.isNotBlank()) {
+                                    onSaveMemory(newFactDraft)
+                                    newFactDraft = ""
+                                }
+                            },
+                            enabled = newFactDraft.isNotBlank(),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("add_memory_button")
+                        ) {
+                            Text("Save")
+                        }
                     }
                 }
 

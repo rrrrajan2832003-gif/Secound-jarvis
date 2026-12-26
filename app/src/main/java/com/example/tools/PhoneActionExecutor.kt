@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -75,8 +77,12 @@ class PhoneActionExecutor(
         }
     }
 
-    suspend fun execute(name: String, args: JSONObject): ToolExecutionResult = withContext(Dispatchers.IO) {
-        try {
+    suspend fun execute(
+        name: String,
+        args: JSONObject,
+        settleAndObserve: Boolean = true
+    ): ToolExecutionResult = withContext(Dispatchers.IO) {
+        val rawResult = try {
             when (name) {
                 "open_app" -> executeOpenApp(args.optString("app_name"))
                 "make_phone_call" -> executePhoneCall(args.optString("contact_or_number"))
@@ -99,6 +105,8 @@ class PhoneActionExecutor(
                 "open_url" -> executeOpenUrl(args.optString("url"))
                 "get_screen_elements",
                 "read_screen_elements" -> executeGetScreenElements(name)
+                "get_full_screen_text" -> executeGetFullScreenText()
+                "copy_to_clipboard" -> executeCopyToClipboard(args.optString("text"))
                 "tap_element" -> executeTapElement(args.optString("label"))
                 "tap_coordinates" -> executeTapCoordinates(
                     x = args.optInt("x", -1),
@@ -107,7 +115,9 @@ class PhoneActionExecutor(
                 "type_text" -> executeTypeText(
                     targetLabel = args.optString("targetLabel"),
                     text = args.optString("text"),
-                    submit = args.optBoolean("submit", false)
+                    submit = args.optBoolean("submit", false),
+                    useClipboard = args.optBoolean("use_clipboard", false) ||
+                        args.optBoolean("useClipboard", false)
                 )
                 "tap_screen" -> executeTapScreen(
                     targetText = args.optString("target_text"),
@@ -145,6 +155,41 @@ class PhoneActionExecutor(
             Log.e(TAG, "Tool '$name' execution failed", e)
             fail(name, e.localizedMessage ?: "Failed to execute $name.")
         }
+
+        if (settleAndObserve) {
+            settleAndAttachScreenObservation(name, rawResult)
+        } else {
+            rawResult
+        }
+    }
+
+    suspend fun settleAndAttachScreenObservation(
+        toolName: String,
+        result: ToolExecutionResult
+    ): ToolExecutionResult = withContext(Dispatchers.IO) {
+        val settleMs = when (toolName) {
+            "open_app",
+            "open_url",
+            "search_web",
+            "tap_element",
+            "tap_coordinates",
+            "tap_screen",
+            "type_text",
+            "scroll_screen",
+            "system_navigation" -> 2000L
+            else -> 0L
+        }
+        if (settleMs > 0L && result.success) {
+            delay(settleMs)
+        }
+
+        val service = JarvisAccessibilityService.instance
+        if (service != null) {
+            val elements = service.getDetailedScreenElements(maxItems = 65)
+            val lines = JSONArray(elements.map { it.toFormattedLine() })
+            result.responsePayload.put("current_screen_elements", lines)
+        }
+        result
     }
 
     /**
@@ -680,14 +725,50 @@ class PhoneActionExecutor(
     private suspend fun executeTypeText(
         targetLabel: String,
         text: String,
-        submit: Boolean
+        submit: Boolean,
+        useClipboard: Boolean = false
     ): ToolExecutionResult {
         val service = JarvisAccessibilityService.instance
             ?: return openAccessibilitySettingsResult("type_text")
-        return service.typeText(targetLabel, text, submit).fold(
+        return service.typeText(targetLabel, text, submit, useClipboard).fold(
             onSuccess = { msg -> ok("type_text", msg) },
             onFailure = { err -> fail("type_text", err.message ?: "Typing text failed.") }
         )
+    }
+
+    private fun executeCopyToClipboard(text: String): ToolExecutionResult {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            return fail("copy_to_clipboard", "Cannot copy empty text to clipboard.")
+        }
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return fail("copy_to_clipboard", "ClipboardManager is unavailable.")
+        clipboard.setPrimaryClip(ClipData.newPlainText("jarvis_clip", clean))
+        val preview = clean.replace('\n', ' ').take(48)
+        return ok(
+            "copy_to_clipboard",
+            "Copied ${clean.length} characters to clipboard: \"$preview${if (clean.length > 48) "…" else ""}\"",
+            mapOf("char_count" to clean.length)
+        )
+    }
+
+    private fun executeGetFullScreenText(): ToolExecutionResult {
+        val service = JarvisAccessibilityService.instance
+            ?: return openAccessibilitySettingsResult("get_full_screen_text")
+        val fullText = service.getFullScreenText(maxChars = 4000)
+        return if (fullText.isNotBlank()) {
+            ok(
+                "get_full_screen_text",
+                "Read full screen text (${fullText.length} chars)",
+                mapOf("full_text" to fullText, "char_count" to fullText.length)
+            )
+        } else {
+            ok(
+                "get_full_screen_text",
+                "No visible text found on the current screen.",
+                mapOf("full_text" to "", "char_count" to 0)
+            )
+        }
     }
 
     private suspend fun executeTapScreen(
@@ -734,7 +815,7 @@ class PhoneActionExecutor(
         val service = JarvisAccessibilityService.instance
             ?: return openAccessibilitySettingsResult(toolName)
 
-        val detailed = service.getDetailedScreenElements(maxItems = 45)
+        val detailed = service.getDetailedScreenElements(maxItems = 65)
         val formattedLines = detailed.map { it.toFormattedLine() }
         val structured = JSONArray().apply {
             detailed.forEach { el ->
@@ -746,6 +827,7 @@ class PhoneActionExecutor(
                         put("y", el.centerY)
                         put("clickable", el.isClickable)
                         put("editable", el.isEditable)
+                        put("scrollable", el.isScrollable)
                     }
                 )
             }

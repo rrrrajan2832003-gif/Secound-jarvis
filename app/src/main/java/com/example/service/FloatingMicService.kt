@@ -25,6 +25,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -62,7 +66,10 @@ class FloatingMicService : Service() {
     private var avatarView: FloatingAvatarView? = null
     private var taskStatusPillView: TextView? = null
     private var captionBannerView: TextView? = null
+    private var miniChatContainer: LinearLayout? = null
+    private var miniChatInput: EditText? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
+    private var isMiniChatVisible = false
 
     private var stateObserverJob: Job? = null
     private var dismissPopupJob: Job? = null
@@ -70,7 +77,10 @@ class FloatingMicService : Service() {
     private var hasEnteredActiveWindow = false
     private var taskWakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var pendingSingleTapRunnable: Runnable? = null
+    private var pendingTapRunnable: Runnable? = null
+    private var longPressRunnable: Runnable? = null
+    private var multiTapCount = 0
+    private var firstTapTimeMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -264,6 +274,110 @@ class FloatingMicService : Service() {
             }
             container.addView(taskStatusPill, pillParams)
 
+            // Compact floating mini-chat input card opened on long-press (>= 550ms)
+            val chatCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(
+                    (8 * density).toInt(),
+                    (6 * density).toInt(),
+                    (6 * density).toInt(),
+                    (6 * density).toInt()
+                )
+                background = createPillBackground("#EA07101C", "#00E5FF", 16f * density)
+                visibility = View.GONE
+            }
+            val chatInput = EditText(this).apply {
+                hint = "Ask Jarvis…"
+                setHintTextColor(Color.parseColor("#80B2C4"))
+                setTextColor(Color.parseColor("#E0F7FA"))
+                textSize = 13f
+                isSingleLine = true
+                background = null
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                setPadding(
+                    (4 * density).toInt(),
+                    (6 * density).toInt(),
+                    (4 * density).toInt(),
+                    (6 * density).toInt()
+                )
+                minimumHeight = (40 * density).toInt()
+            }
+            val sendBtn = Button(this).apply {
+                text = "Send"
+                isAllCaps = false
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#050B14"))
+                background = createPillBackground("#00E5FF", "#00E5FF", 12f * density)
+                minimumWidth = 0
+                minWidth = 0
+                minimumHeight = 0
+                minHeight = 0
+                setPadding(
+                    (10 * density).toInt(),
+                    (6 * density).toInt(),
+                    (10 * density).toInt(),
+                    (6 * density).toInt()
+                )
+            }
+            val closeBtn = TextView(this).apply {
+                text = "✕"
+                textSize = 13f
+                setTextColor(Color.parseColor("#9CC4D6"))
+                gravity = Gravity.CENTER
+                setPadding(
+                    (8 * density).toInt(),
+                    (6 * density).toInt(),
+                    (6 * density).toInt(),
+                    (6 * density).toInt()
+                )
+            }
+            val sendAction = {
+                val query = chatInput.text?.toString()?.trim().orEmpty()
+                if (query.isNotBlank()) {
+                    runtime.sendTypedCommand(query)
+                }
+                hideMiniChatBox()
+            }
+            sendBtn.setOnClickListener { sendAction() }
+            closeBtn.setOnClickListener { hideMiniChatBox() }
+            chatInput.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                    sendAction()
+                    true
+                } else {
+                    false
+                }
+            }
+            chatCard.addView(
+                chatInput,
+                LinearLayout.LayoutParams(
+                    (172 * density).toInt(),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            chatCard.addView(
+                sendBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = (4 * density).toInt() }
+            )
+            chatCard.addView(
+                closeBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            container.addView(
+                chatCard,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (6 * density).toInt() }
+            )
+
             // Clean live voice transcript box ONLY (zero buttons, hidden when Caption OFF or nobody speaking)
             val captionStrip = TextView(this).apply {
                 textSize = 11.5f
@@ -312,8 +426,11 @@ class FloatingMicService : Service() {
                 avatarView = avatar
                 taskStatusPillView = taskStatusPill
                 captionBannerView = captionStrip
+                miniChatContainer = chatCard
+                miniChatInput = chatInput
                 overlayLayoutParams = params
                 isOverlayAttached = true
+                isMiniChatVisible = false
                 avatar.startAnimationLoop()
             }.onFailure {
                 Log.w(TAG, "Failed to attach floating overlay", it)
@@ -362,6 +479,45 @@ class FloatingMicService : Service() {
         }
     }
 
+    private fun showMiniChatBox() {
+        val chatBox = miniChatContainer ?: return
+        val input = miniChatInput ?: return
+        val container = rootContainer ?: return
+        val params = overlayLayoutParams ?: return
+        val wm = windowManager ?: return
+
+        isMiniChatVisible = true
+        chatBox.visibility = View.VISIBLE
+        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        runCatching { wm.updateViewLayout(container, params) }
+
+        input.post {
+            input.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun hideMiniChatBox() {
+        val input = miniChatInput
+        if (input != null) {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(input.windowToken, 0)
+            input.setText("")
+            input.clearFocus()
+        }
+        miniChatContainer?.visibility = View.GONE
+        isMiniChatVisible = false
+
+        val container = rootContainer
+        val params = overlayLayoutParams
+        val wm = windowManager
+        if (container != null && params != null && wm != null && isOverlayAttached) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            runCatching { wm.updateViewLayout(container, params) }
+        }
+    }
+
     private fun setupDragAndTap(
         tapTarget: View,
         container: View,
@@ -369,14 +525,14 @@ class FloatingMicService : Service() {
         params: WindowManager.LayoutParams
     ) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        val doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong()
+        val tripleTapWindowMs = 600L
+        val tapDispatchDelayMs = 310L
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
-        var downTimeMs = 0L
-        var lastTapUpTimeMs = 0L
         var moved = false
+        var longPressTriggered = false
 
         tapTarget.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -385,8 +541,25 @@ class FloatingMicService : Service() {
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
-                    downTimeMs = System.currentTimeMillis()
                     moved = false
+                    longPressTriggered = false
+
+                    cancelLongPress()
+                    val lpRunnable = Runnable {
+                        longPressRunnable = null
+                        if (!moved) {
+                            longPressTriggered = true
+                            cancelPendingTap()
+                            multiTapCount = 0
+                            if (isMiniChatVisible) {
+                                hideMiniChatBox()
+                            } else {
+                                showMiniChatBox()
+                            }
+                        }
+                    }
+                    longPressRunnable = lpRunnable
+                    mainHandler.postDelayed(lpRunnable, 550L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -394,44 +567,70 @@ class FloatingMicService : Service() {
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         moved = true
+                        cancelLongPress()
                     }
-                    params.x = initialX + dx
-                    params.y = initialY + dy
-                    runCatching { wm.updateViewLayout(container, params) }
+                    if (!longPressTriggered && moved) {
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        runCatching { wm.updateViewLayout(container, params) }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val now = System.currentTimeMillis()
-                    val elapsed = now - downTimeMs
-                    if (!moved) {
-                        if (elapsed >= 550L) {
-                            cancelPendingSingleTap()
-                            lastTapUpTimeMs = 0L
-                            openMainSettings()
-                        } else if (now - lastTapUpTimeMs <= doubleTapTimeoutMs) {
-                            // Double-tap opens MainActivity (Settings)
-                            cancelPendingSingleTap()
-                            lastTapUpTimeMs = 0L
-                            openMainSettings()
+                    cancelLongPress()
+                    if (!moved && !longPressTriggered) {
+                        val now = System.currentTimeMillis()
+                        if (multiTapCount == 0 || now - firstTapTimeMs > tripleTapWindowMs) {
+                            multiTapCount = 1
+                            firstTapTimeMs = now
                         } else {
-                            lastTapUpTimeMs = now
-                            cancelPendingSingleTap()
-                            val singleTapAction = Runnable {
-                                pendingSingleTapRunnable = null
-                                if (runtime.uiState.value.isTaskRunning) {
-                                    // Single-tap cancels any active long-running task immediately
-                                    runtime.cancelActiveLongTask()
-                                } else {
-                                    val handled = runtime.toggleFromFloatingOrb()
-                                    if (!handled) {
+                            multiTapCount++
+                        }
+
+                        cancelPendingTap()
+                        if (multiTapCount >= 3) {
+                            // Triple-tap (3 taps within 600ms): close session, hide overlay, and stop service
+                            multiTapCount = 0
+                            firstTapTimeMs = 0L
+                            Log.i(TAG, "Triple-tap on floating avatar: closing Jarvis completely.")
+                            hideMiniChatBox()
+                            runtime.endVoiceSession(closeConsole = false, hideOverlay = true)
+                            stopSelf()
+                        } else {
+                            val scheduledCount = multiTapCount
+                            val remainingWindow = (tripleTapWindowMs - (now - firstTapTimeMs)).coerceAtLeast(180L)
+                            val delayMs = minOf(tapDispatchDelayMs, remainingWindow)
+                            val dispatchRunnable = Runnable {
+                                pendingTapRunnable = null
+                                multiTapCount = 0
+                                firstTapTimeMs = 0L
+                                when (scheduledCount) {
+                                    2 -> {
+                                        // Double-tap opens MainActivity Settings
+                                        hideMiniChatBox()
                                         openMainSettings()
+                                    }
+                                    1 -> {
+                                        // Single-tap cancels active task OR toggles mute/mic
+                                        if (runtime.uiState.value.isTaskRunning) {
+                                            runtime.cancelActiveLongTask()
+                                        } else {
+                                            val handled = runtime.toggleFromFloatingOrb()
+                                            if (!handled) {
+                                                openMainSettings()
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            pendingSingleTapRunnable = singleTapAction
-                            mainHandler.postDelayed(singleTapAction, doubleTapTimeoutMs)
+                            pendingTapRunnable = dispatchRunnable
+                            mainHandler.postDelayed(dispatchRunnable, delayMs)
                         }
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelLongPress()
                     true
                 }
                 else -> false
@@ -439,13 +638,22 @@ class FloatingMicService : Service() {
         }
     }
 
-    private fun cancelPendingSingleTap() {
-        pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingSingleTapRunnable = null
+    private fun cancelLongPress() {
+        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        longPressRunnable = null
+    }
+
+    private fun cancelPendingTap() {
+        pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingTapRunnable = null
     }
 
     private fun detachOverlay() {
-        cancelPendingSingleTap()
+        cancelLongPress()
+        cancelPendingTap()
+        multiTapCount = 0
+        firstTapTimeMs = 0L
+        hideMiniChatBox()
         if (!isOverlayAttached) return
         avatarView?.stopAnimationLoop()
         rootContainer?.let { view ->
@@ -455,8 +663,11 @@ class FloatingMicService : Service() {
         avatarView = null
         taskStatusPillView = null
         captionBannerView = null
+        miniChatContainer = null
+        miniChatInput = null
         overlayLayoutParams = null
         isOverlayAttached = false
+        isMiniChatVisible = false
     }
 
     private fun openMainSettings() {
@@ -529,13 +740,13 @@ class FloatingMicService : Service() {
         val statusLine = when {
             isTaskRunning -> "Task running (tap avatar to stop): ${taskDescription ?: "In progress"}"
             isActive && isMuted -> "J.A.R.V.I.S. active (mic muted). Tap avatar to resume."
-            isActive -> "Listening (30s mic & overlay auto-off active)…"
+            isActive -> "Listening (40s mic & overlay auto-off active)…"
             autoHideRemaining != null -> "Mic OFF • Floating avatar hides in ${autoHideRemaining}s"
             else -> getString(R.string.overlay_notification_body)
         }
 
         val toggleLabel = when {
-            !isActive -> "Speak 30s"
+            !isActive -> "Speak 40s"
             isMuted -> "Unmute"
             else -> "Mute"
         }

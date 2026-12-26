@@ -16,6 +16,8 @@ object JarvisToolsSchema {
             .put(searchWebDeclaration())
             .put(openUrlDeclaration())
             .put(getScreenElementsDeclaration())
+            .put(getFullScreenTextDeclaration())
+            .put(copyToClipboardDeclaration())
             .put(tapElementDeclaration())
             .put(tapCoordinatesDeclaration())
             .put(typeTextDeclaration())
@@ -158,14 +160,33 @@ object JarvisToolsSchema {
 
     private fun getScreenElementsDeclaration(): JSONObject = functionDecl(
         name = "get_screen_elements",
-        description = "Parse the active screen and return all visible text, buttons, links, and input fields with their center (x, y) coordinates.",
+        description = "Parse the active screen and return up to 65 visible text, button, link, scrollable container, and input field elements with their center (x, y) coordinates.",
         properties = JSONObject(),
         required = emptyList()
     )
 
+    private fun getFullScreenTextDeclaration(): JSONObject = functionDecl(
+        name = "get_full_screen_text",
+        description = "Read ALL visible text blocks on the current screen ordered top-to-bottom WITHOUT truncation (up to 4000 characters). Use this to capture long AI replies (e.g., from Meta AI in WhatsApp or ChatGPT) completely before calling copy_to_clipboard.",
+        properties = JSONObject(),
+        required = emptyList()
+    )
+
+    private fun copyToClipboardDeclaration(): JSONObject = functionDecl(
+        name = "copy_to_clipboard",
+        description = "Copy exact text (such as a full video/image prompt read via get_full_screen_text) into the Android clipboard so it can be pasted in another app with type_text(use_clipboard=true).",
+        properties = JSONObject().apply {
+            put(
+                "text",
+                prop("STRING", "The exact full text to store in the device clipboard.")
+            )
+        },
+        required = listOf("text")
+    )
+
     private fun tapElementDeclaration(): JSONObject = functionDecl(
         name = "tap_element",
-        description = "Tap any visible button, link, or UI element matching a label via AccessibilityService.",
+        description = "Tap any visible button, link, or UI element matching a label via AccessibilityService (falls back to bounds center gesture tap).",
         properties = JSONObject().apply {
             put(
                 "label",
@@ -177,7 +198,7 @@ object JarvisToolsSchema {
 
     private fun tapCoordinatesDeclaration(): JSONObject = functionDecl(
         name = "tap_coordinates",
-        description = "Dispatch a screen tap gesture at exact pixel (x, y) coordinates returned by get_screen_elements.",
+        description = "Dispatch a screen tap gesture at exact pixel (x, y) coordinates returned by get_screen_elements or current_screen_elements.",
         properties = JSONObject().apply {
             put(
                 "x",
@@ -193,22 +214,26 @@ object JarvisToolsSchema {
 
     private fun typeTextDeclaration(): JSONObject = functionDecl(
         name = "type_text",
-        description = "Focus an input field or web editor matching targetLabel, enter text (with paste fallback), and optionally submit.",
+        description = "Focus an input field or web editor matching targetLabel, enter text or paste directly from the Android clipboard, and optionally submit.",
         properties = JSONObject().apply {
             put(
                 "targetLabel",
-                prop("STRING", "Label, hint, or placeholder of the target input box (e.g. 'Search', 'Prompt', 'Email').")
+                prop("STRING", "Label, hint, or placeholder of the target input box (e.g. 'Search', 'Prompt', 'Ask Meta AI').")
             )
             put(
                 "text",
-                prop("STRING", "Exact text or prompt to enter into the input box.")
+                prop("STRING", "Exact text or prompt to enter into the input box. Leave empty when use_clipboard is true.")
+            )
+            put(
+                "use_clipboard",
+                prop("BOOLEAN", "Optional. Set true to paste directly from Android ClipboardManager into the input field.")
             )
             put(
                 "submit",
-                prop("BOOLEAN", "True to trigger Enter/Search/Submit after typing.")
+                prop("BOOLEAN", "True to trigger Enter/Search/Submit after typing or pasting.")
             )
         },
-        required = listOf("targetLabel", "text", "submit")
+        required = listOf("targetLabel", "submit")
     )
 
     private fun scrollScreenDeclaration(): JSONObject = functionDecl(
